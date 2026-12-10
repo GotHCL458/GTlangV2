@@ -1,0 +1,63 @@
+name: env-smoke
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  linux-x64:
+    name: Linux x64 runtime check
+    runs-on: ubuntu-24.04
+    steps:
+      - name: System info
+        run: |
+          uname -a
+          echo "arch=$(uname -m)  bits=$(getconf LONG_BIT)  nproc=$(nproc)"
+          cat /etc/os-release
+          ldd --version | head -1
+
+      - name: Build toolchain
+        run: |
+          gcc --version | head -1
+          make --version | head -1
+          ld --version | head -1
+          python3 --version
+
+      - name: Compile and run hello (dynamic)
+        run: |
+          printf '#include <stdio.h>\nint main(void){printf("hello linux x64\\n");return 0;}\n' > /tmp/hello.c
+          gcc -O2 /tmp/hello.c -o /tmp/hello
+          file /tmp/hello
+          /tmp/hello
+
+      - name: Compile and run hello (static, no libc runtime deps)
+        run: |
+          printf 'static long gt_write(long fd,const char*s,long n){long r;__asm__ volatile("syscall":"=a"(r):"a"(1),"D"(fd),"S"(s),"d"(n):"rcx","r11","memory");return r;}\nint main(void){gt_write(1,"hello static x64\\n",17);return 0;}\n' > /tmp/s.c
+          gcc -O2 -static -nostdlib -nostartfiles -e main /tmp/s.c -o /tmp/s
+          file /tmp/s
+          /tmp/s
+          echo "exit=$?"
+          ldd /tmp/s || echo "ldd: not a dynamic executable"
+
+      - name: Page size / syscall baseline
+        run: |
+          getconf PAGESIZE
+          cat /proc/sys/kernel/randomize_va_space
+
+  windows-x64:
+    name: Windows x64 runtime check
+    runs-on: windows-latest
+    steps:
+      - name: System info
+        shell: pwsh
+        run: |
+          [System.Environment]::OSVersion.VersionString
+          $env:PROCESSOR_ARCHITECTURE
+          (Get-CimInstance Win32_Processor).Name
+
+      - name: MinGW availability (non-blocking)
+        shell: pwsh
+        run: |
+          $candidates = @("C:\mingw64\bin\gcc.exe", "C:\msys64\mingw64\bin\gcc.exe")
+          $gcc = $candidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if ($gcc) { & $gcc --version | Select-Object -First 1 } else { Write-Host "MinGW gcc not found in default paths"; exit 0 }
