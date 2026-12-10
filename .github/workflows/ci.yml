@@ -33,19 +33,18 @@ jobs:
       - name: Compile and run hello (static, no libc runtime deps)
         run: |
           cat > /tmp/s.c <<'EOF'
-          static long gt_write(long fd, const char *s, long n) {
-              long r;
-              __asm__ volatile("syscall" : "=a"(r) : "a"(1), "D"(fd), "S"(s), "d"(n) : "rcx", "r11", "memory");
-              return r;
-          }
-          static void gt_exit(long code) {
-              __asm__ volatile("syscall" :: "a"(60), "D"(code) : "rcx", "r11", "memory");
-              __builtin_unreachable();
-          }
-          void _start(void) {
-              const char msg[] = "hello static x64\n";
-              gt_write(1, msg, sizeof(msg) - 1);
-              gt_exit(0);
+          __attribute__((naked, noreturn)) void _start(void) {
+              __asm__ volatile(
+                  "mov $1, %rax\n"
+                  "mov $1, %rdi\n"
+                  "lea msg(%rip), %rsi\n"
+                  "mov $17, %rdx\n"
+                  "syscall\n"
+                  "mov $60, %rax\n"
+                  "xor %rdi, %rdi\n"
+                  "syscall\n"
+                  "msg: .ascii \"hello static x64\\n\"\n"
+              );
           }
           EOF
           gcc -O2 -static -nostdlib -nostartfiles -no-pie -fno-stack-protector -e _start /tmp/s.c -o /tmp/s
@@ -53,6 +52,13 @@ jobs:
           /tmp/s
           echo "exit=$?"
           ldd /tmp/s || echo "ldd: not a dynamic executable"
+
+      - name: Static link with libc (fallback sanity)
+        run: |
+          printf '#include <stdio.h>\nint main(void){puts("hello static libc");return 0;}\n' > /tmp/h2.c
+          gcc -O2 -static /tmp/h2.c -o /tmp/h2
+          file /tmp/h2 | cut -d, -f1-4
+          /tmp/h2
 
       - name: Page size / syscall baseline
         run: |
