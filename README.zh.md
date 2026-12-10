@@ -4,7 +4,7 @@
 
 > 🚧 **开发中。** 本仓库是下一代 GTLang 的新家。源码、文档与构建流程将随开发进展陆续加入。
 >
-> 📐 **实施计划：**[docs/PLAN.md](docs/PLAN.md) —— 工具链、自制 x64 后端（不依赖 LLVM）与 Windows/Linux 双平台测试环境。
+> 📐 **实施计划：**[docs/PLAN.md](docs/PLAN.md) —— C99 前端、内嵌改版 TCC 后端（不依赖 LLVM）与 Windows/Linux 双平台测试环境。
 
 中文 | [English](README.md)
 

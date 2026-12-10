@@ -1,28 +1,25 @@
-# GTLang V2 实施计划（工具链 · 自制后端 · 双平台）
+# GTLang V2 实施计划（C 前端 · 内嵌改版 TCC · 双平台）
 
-> 基线版本：`gtc 0.0.1-d`（旧仓库 [GotHCL458/GTlang](https://github.com/GotHCL458/GTlang)，Rust 实现 + LLVM/clang 后端，仅 Windows x64）
-> 本文所有"现状"结论均来自对旧仓库源码的实测盘点，不是按旧 README 的规划推断。
+> 基线版本：`gtc 0.0.1-d`（旧仓库 [GotHCL458/GTlang](https://github.com/GotHCL458/GTlang)，Rust 前端 + LLVM/clang 后端，仅 Windows x64）
+> 本文"现状"结论均来自对旧仓库源码与 `tcc/` 目录的实测盘点。
+>
+> **本版变更（相对上一稿）**：前端语言由 Rust 改为 **C99**（编译快、可直接用 TCC 自举编译）；后端放弃"自研 x64 编码器 + COFF/ELF 写出"，改为 **生成 C99 + 内嵌改版 TCC（libtcc）** 完成代码生成与链接。
 
 ---
 
 ## 1. 目标与边界
 
-### 1.1 目标
-
 | 维度 | 要求 |
 | --- | --- |
 | 语法 | 与 `gtc 0.0.1-d` **完全一致**（词法、文法、标准库入口、CLI 习惯） |
-| 内存模型 | **无所有权 / 无借用检查**；自动回收为**无全局暂停（no stop-the-world）**的并发 GC |
+| 内存模型 | **无所有权 / 无借用检查**；自动回收为**无全局暂停**的并发 GC |
 | 平台 | Windows x64（PE/COFF，Win64 ABI）、Linux x64（ELF64，SysV ABI） |
-| 定位 | 系统级：可控内存布局、C ABI 互操作、直连系统调用/系统 API、可产出静态可执行文件、运行时非强制 |
-| 后端 | **自制后端**：自研 IR、自研 x64 编码器、自研 COFF/ELF 目标文件写出；**不依赖 LLVM / clang / lld** |
+| 定位 | 系统级：可控内存布局、C ABI 互操作、直连系统 API、可静态产物、运行时非强制 |
+| 实现语言 | 编译器前端 + 后端胶水 **C99**；代码生成/汇编/链接由 **内嵌改版 TCC** 承担 |
+| 不依赖 | LLVM / clang / lld（全部移除） |
+| 编译速度 | 前端增量构建秒级：unity build + TCC 自举编译（开发回路 < 1 s） |
 
-### 1.2 非目标（首个版本不做）
-
-- 32 位、AArch64、macOS、Windows ARM64
-- 自举（用 GTLang 重写编译器）
-- 优化器对标 `clang -O2` 全能力；首版只做"够用且可验证"的优化集
-- 完整的调试信息（DWARF/CodeView 放在后期增量做）
+非目标（首版）：32 位、AArch64、macOS；自举重写；对标 `clang -O2` 的优化器。
 
 ---
 
@@ -30,37 +27,50 @@
 
 | 组件 | 现状 | V2 处理 |
 | --- | --- | --- |
-| 编译驱动 | Rust crate `gtc_rust`，产物 `gtc.exe`，依赖仅 `ariadne` | 复用，改为 workspace 多 crate |
-| 前端 | `lexer.rs`、`parser*.rs`（6 个文件）、`ast.rs`、`diag.rs`、`module.rs`、`unparse.rs` | **移植复用**（不含任何 LLVM 依赖） |
-| 类型/语义 | `type/`（约 65 KB）、`sema/`（约 127 KB）、`unify.rs`、`mono.rs`、`hoist.rs`、`lang.rs` | 移植复用，去掉所有权相关判定 |
+| 编译驱动 | Rust crate `gtc_rust`（bin `gtc`），仅依赖 `ariadne` | **用 C99 重写**驱动，旧 Rust 代码仅作逻辑参照 |
+| 前端 | `lexer.rs`、`parser*.rs`（6 文件）、`ast.rs`、`diag.rs`、`module.rs`、`unparse.rs` | 逐模块移植为 C（保持语法与诊断行为） |
+| 类型/语义 | `type/`（约 65 KB）、`sema/`（约 127 KB）、`unify.rs`、`mono.rs`、`hoist.rs` | 移植为 C，删除所有权判定 |
 | 所有权检查 | `own/mod.rs`（约 31 KB，流敏感 NLL） | **删除** |
-| 代码生成 | `codegen/`（6 文件约 224 KB，输出 LLVM IR 文本，如 `tmp_*.ll`） | **整体重写**为自研 IR + x64 后端 |
-| 优化 | `opt/mod.rs` + `opt/passes.rs`（约 69 KB，LLVM IR pass） | **重写**为自研 IR pass |
-| 运行时 | `runtime/gt_rt.c`（73 KB）、`gc.c`/`gc.h`（GC） | Rust 重写（`no_std` + 平台层），GC 重新设计 |
-| 并发框架 | `GTO/gto.c` → `gto.dll` | 并入运行时（线程/通道） |
-| 标准库 | `gtlib/*.rs`（rustc `cdylib` 出 DLL）+ `*.c` | 改为 `.gt` 标准库 + Rust 运行时内建 |
-| 构建 | `build.bat`：要求 `cargo` + `clang>=15` + `lld-link`，打包 `res/` | `cargo` + 系统链接器（MinGW `ld` / GNU `ld`），`res/` 由脚本生成 |
-| 测试 | `tests/*.rs` 大量集成用例（徽章宣称 827 通过） | 迁移为与编译器解耦的 golden 用例，双平台执行 |
-
-结论：**前半程（词法→语义→单态化）与 LLVM 无耦合，可低成本复用；后半程（IR→机器码→目标文件→链接）全部重写。**
+| 代码生成 | `codegen/`（约 224 KB，输出 LLVM IR 文本） | **替换**为 `HIR → C99` 发射器 |
+| 优化 | `opt/`（约 69 KB，LLVM IR pass） | HIR 轻量 pass + 依赖 TCC `-O1` |
+| 运行时 | `runtime/gt_rt.c`（73 KB）、`gc.c/gc.h` | **继续用 C**：复用 `gt_rt.c` API 基线，GC 重写 |
+| 并发框架 | `GTO/gto.c`（35 KB）→ `gto.dll` | 并入运行时（静态链接，不再出 DLL） |
+| 标准库 | `gtlib/*.rs`（rustc cdylib）+ `*.c` | 改为 `.gt` 标准库 + C 运行时内建 |
+| 随附 TCC | `tcc/`：预编译 **i386** `tcc.exe`/`libtcc.dll`（Windows，无源码） | **换为 TinyCC 源码**（vendor），打补丁并双平台构建 x64 |
+| 构建 | `build.bat`：`cargo` + `clang>=15` + `lld-link` | `gcc/MinGW` + 内置 TCC；一条命令构建 |
+| 测试 | `tests/*.rs` 大量集成用例（徽章称 827 通过） | 迁移为与编译器解耦的 golden 用例，双平台执行 |
 
 ---
 
-## 3. 关键决策（ADR 摘要）
+## 3. 架构与关键决策
 
-- **D1 前端复用 Rust 现有实现。** 语法一致是硬要求，逐字重写收益低、风险高；旧前端已是类型检查完备的成熟代码。
-- **D2 三层自研 IR：**
-  `typed AST → HIR（SSA、类型化、显式聚合） → LIR（虚拟寄存器、ABI 已落地的类机器码） → MC（机器码 + 重定位）`
-  另设 verifier，所有 pass 前后必须通过。
-- **D3 x64 编码器表驱动自研。** 指令表 + 编码器 + 反汇编（仅测试用），用 `objdump` 反汇编对拍做差分验证。
-- **D4 目标文件自研，链接先用系统链接器。**
-  自写 COFF（machine `0x8664`，`REL32/ADDR64` 等重定位）与 ELF64（`R_X86_64_PC32/PLT32/64`）；
-  首版调用 MinGW-w64 `ld`（Windows）/ GNU `ld`（Linux）完成最终链接。M7 再评估是否自研静态链接器（`--linker=self`）。
-- **D5 运行时用 Rust `no_std` + 极薄平台层。** 去掉对 C 编译器的构建期依赖；平台层按 target 分派 Win32 API / Linux syscall。
-- **D6 GC：并发增量标记清扫，无全局 STW。**
-  三色标记 + Dijkstra 写屏障、按分配预算增量推进标记、并发清扫、每线程 TLAB；编译器在分配点与循环回边生成**栈映射（safepoint）**。目标：单次暂停 ≤ 1 ms（不承诺"零开销"，承诺"无全局停顿"）。
-- **D7 诊断沿用 `ariadne`**，保持旧版报错观感。
-- **D8 版本约束：** Rust stable，edition 2021，MSRV 1.75（与旧 `Cargo.toml` 一致）。
+### 3.1 管线
+
+```text
+.gt 源码（UTF-8，中文标识符）
+  └─ C99 前端：lexer → parser(AST) → sema/type → mono(单态化) → HIR(SSA, 类型化)
+       └─ HIR 轻量优化：常量折叠 / DCE / 小函数内联 / 分支简化
+            └─ C99 发射器：生成单文件 C（带 #line 回映射、内建运行时调用）
+                 └─ 内嵌 libtcc（改版）：C → x64 机器码 → COFF/ELF → 自带链接器 → exe / 内存执行
+```
+
+### 3.2 关键决策（ADR 摘要）
+
+- **D1 前端用 C99 重写。** 理由：构建快（unity build + TCC 自举，开发回路秒级）、与 TCC 同语言/同 ABI 便于内嵌、无 Rust 工具链约束。仅使用 TCC 支持的 C99 子集，保证"编译器可被 TCC 编译"。
+- **D2 代码生成交给改版 TCC。** 不自研 x64 编码器与目标文件格式；由 libtcc 完成汇编、重定位、COFF/ELF 写出与链接。保留"不依赖 LLVM"。
+- **D3 发射 C99 而非汇编。** 可读产物（`--emit=c`）、可复现问题、能借用 TCC `-O1` 的常量传播/局部寄存器分配；系统级能力通过 `__attribute__`、内联汇编与运行时接口保留。
+- **D4 HIR 保持 SSA 与显式聚合布局**，负责：类型精确布局、单态化、闭包/枚举降低、`dyn Trait` 虚表、GC safepoint 标记点、C 名字修饰（中文标识符 → 稳定 ASCII 编码）。
+- **D5 TCC 改版范围（`vendor/tinycc` + `patches/`）：**
+  1. **静态内嵌**：构建 `libtcc.a` 链入 `gtc`，去掉旧方案的 `libtcc.dll` 运行期依赖；
+  2. **诊断回映射**：`#line` + 错误回调，报错定位到 `.gt` 文件/行/列并附源码片段；
+  3. **双 target**：x86_64-win64（PE）与 x86_64-linux（ELF64）单源构建；
+  4. **帧描述表**：函数入口/出口维护影子帧记录（`{sp, fp, size}`），供 GC 做**精确栈边界**扫描（不改指令集，只加元数据）；
+  5. **分配钩子**：把 `malloc/free` 调用点可重定向到 `__gt_alloc/__gt_free`，GC 可接管；
+  6. **快速自举**：TCC 编译 `gtc` 自身（开发模式），`gcc -O2` 产出发布版；
+  7. **可选 O1 增强**：peephole、冗余移动消除（按基准数据决定是否投入）。
+- **D6 运行时保持 C。** 复用 `gt_rt.c` 的 API 形态；GC 改为并发增量标记清扫：SATB 写屏障、TLAB、并发清扫、每线程在 safepoint **自暂停**扫描（不冻结其他线程）→ 无全局 STW，目标单次 ≤ 1 ms。
+- **D7 诊断。** 自研 `diag.c`（彩色 + 源码片段 + 错误码），格式对齐旧版 `ariadne` 观感。
+- **D8 构建系统。** `tools/build.ps1` / `tools/build.sh` + 纯 Makefile，不引入 CMake；带 `--dev`（TCC 自举，秒级）与 `--release`（gcc/MinGW `-O2`）两种模式。
 
 ---
 
@@ -68,68 +78,67 @@
 
 ```text
 GTlangV2/
-├─ Cargo.toml               # [workspace]
-├─ crates/
-│  ├─ gtc_front/            # lexer / parser / ast / diag / module
-│  ├─ gtc_sema/             # 类型、语义、单态化（无所有权）
-│  ├─ gtc_ir/               # HIR/LIR、verifier、passes
-│  ├─ gtc_x64/              # 指令选择、寄存器分配、编码器、peephole
-│  ├─ gtc_obj/              # COFF / ELF64 写出、重定位、符号表
-│  ├─ gtc_driver/           # CLI：gtc build/run/emit/check
-│  └─ gtrt/                 # 运行时 + GC + 线程/通道（no_std）
-├─ stdlib/                  # .gt 标准库（core / io / os / fs / sync / fmt）
+├─ src/                     # C99 前端（unity build：gtc.c 依次 include）
+│  ├─ gtc.c                 # 入口/驱动 wiring
+│  ├─ lex.c parser.c ast.c
+│  ├─ type.c sema.c mono.c hir.c
+│  ├─ emit_c.c              # HIR → C99
+│  ├─ tcc_bridge.c          # 内嵌 libtcc 封装：编译/输出/内存执行/诊断回调
+│  └─ diag.c util.c
+├─ include/                 # 公共头文件（gt_*.h）
+├─ runtime/                 # gtrt.c / gc.c / gto.c / os_win.c / os_linux.c
+├─ vendor/tinycc/           # TinyCC 上游源码（submodule 或 vendor 快照）
+│  └─ patches/              # 改版补丁（帧描述表、诊断、分配钩子…）
+├─ stdlib/                  # .gt 标准库（core/io/os/fs/sync/fmt）
 ├─ tests/
 │  ├─ golden/               # *.gt + 期望 stdout/exit code
-│  └─ unit/                 # 各 crate 单测
-├─ examples/
-├─ tools/                   # 构建打包、objdump 对拍、bench 脚本
-├─ docs/                    # 本计划、语言手册、ABI 说明
-└─ .github/workflows/ci.yml # 双平台 CI
+│  └─ unit/                 # 词法/文法/类型/HIR 快照
+├─ tools/                   # build.ps1 build.sh run_golden.sh bench.sh
+├─ docs/                    # 本计划、语言手册、TCC 改版说明
+└─ .github/workflows/ci.yml # ubuntu-24.04 + windows-latest 矩阵
 ```
 
 ---
 
 ## 5. 里程碑与验收标准
 
-> 每个里程碑都必须满足：`cargo test --workspace` 双平台绿 + CI 绿。
+> 每期硬性条件：`tools/build.sh --release` 双平台通过 + CI 双平台绿。
 
 ### M0 · 骨架与 CI
-- 建 workspace、7 个 crate 空壳、`gtc --version`、CI 双平台跑通。
-- **验收**：windows-latest 与 ubuntu-24.04 上 `cargo test` 均通过。
+- unity build（`src/gtc.c`）、`gtc --version`、`gtc --help`；vendor TinyCC 并构建 x64 两 target。
+- **验收**：Windows/Linux 均能 `gtc --version`；CI 矩阵绿。
 
-### M1 · 前端移植
-- 移入 lexer/parser/ast/diag/module/unparse；类型与语义模块接入；**删除 `own`**，所有权诊断改为无检查（引用按指针语义）。
-- **验收**：旧仓库语法用例与诊断快照全部通过；`gtc check` 可对全部 `.gt` 样例无错退出。
+### M1 · 前端（C99 移植）
+- lexer/parser/AST/diag/module；类型与语义；**不做所有权检查**（引用按指针语义）。
+- **验收**：旧仓库全部语法样例 `gtc check` 零错误；诊断快照与旧版对齐（文件/行列/消息）。
 
-### M2 · 自研 IR 与验证器
-- HIR（SSA、类型化、显式聚合/闭包/枚举布局）、LIR（虚拟寄存器、ABI lowering）、verifier、IR 打印（`--emit=hir,lir`）。
-- **验收**：全部样例可降至 LIR 并通过 verifier；IR 快照测试可回归。
+### M2 · HIR 与 C99 发射器（不接 TCC 也能验）
+- HIR（SSA、显式布局）、单态化、闭包/枚举/`dyn Trait` 降低；`--emit=c` 输出可读 C。
+- **验收**：整数/浮点/控制流/函数/结构体/数组/字符串用例生成合法 C，`gcc -O0` 可直接编译通过（作为"发射正确"的独立校验）。
 
-### M3 · Windows x64 后端 MVP
-- 指令选择 → 线性扫描寄存器分配 → 编码器 → COFF 写出 → MinGW `ld` 链接；Win64 ABI（RCX/RDX/R8/R9 + 32B shadow space、16B 对齐、大栈帧 `__chkstk`）。
-- 覆盖：整数/浮点基础、分支与循环、函数调用、结构体/数组、字符串、`put` 内置、最小运行时。
-- **验收**：`hello.gt`、循环求和、递归、结构体程序在 Windows 原生跑通；`objdump -d` 对拍通过。
+### M3 · 内嵌改版 TCC（Windows x64）
+- `libtcc.a` 静态内嵌；`gtc build hello.gt -o hello.exe` 直接产出 PE；`#line` 诊断回映射；`gtc run` 内存执行。
+- **验收**：hello/循环/递归/结构体/闭包在 Windows 原生跑通；错误示例定位到 `.gt` 行号。
 
-### M4 · Linux ELF64 后端
-- SysV ABI（RDI/RSI/RDX/RCX/R8/R9、红区、可变参数 `AL`）、ELF64 写出、GNU `ld` 链接、`_start` 与退出路径。
-- **验收**：与 M3 同一批用例在 ubuntu runner 原生跑通，输出与 Windows 完全一致。
+### M4 · Linux x64
+- TinyCC x86_64-linux 构建；ELF64 产物；SysV ABI 用例；`gtc run` 直跑。
+- **验收**：同一批 golden 用例双平台 stdout/exit code 完全一致。
 
 ### M5 · 语言特性全覆盖
-- 泛型单态化、struct/enum/trait/`dyn Trait`、闭包与一等函数、`match` 穷尽性、错误处理、模块系统、宏与 `@derive`、C 互操作（双向 `extern "C"`）。
-- **验收**：旧仓库 `tests/` 迁移用例 ≥ 95% 通过（排除已废弃的所有权语义用例）。
+- 泛型单态化、struct/enum/trait/`dyn Trait`、闭包与一等函数、`match` 穷尽、错误处理、模块、宏与 `@derive`、C 互操作（双向）。
+- **验收**：迁移用例 ≥ 95% 通过（所有权语义用例按设计废弃）。
 
-### M6 · 运行时与无暂停 GC
-- 并发标记清扫、写屏障、TLAB、safepoint 栈映射、终结器队列、线程与通道；`@manual`/`free` 与 GC 共存路径。
-- **验收**：多线程分配压力测试无泄漏/无悬垂；标记期间暂停采样 P99 ≤ 1 ms；`gtc --gc-stats` 可观测。
+### M6 · 运行时与无全局暂停 GC
+- SATB 写屏障、TLAB、并发标记/清扫、帧描述表扫描、终结器；线程与通道并入。
+- **验收**：多线程分配压力测试无泄漏/无悬垂；标记期暂停采样 P99 ≤ 1 ms（`gtc --gc-stats`）。
 
 ### M7 · 优化与性能
-- HIR 层：常量折叠、DCE、内联、GVN、LICM；LIR 层：peephole、冗余移动消除、线性扫描改进。
-- 评估自研静态链接器（`--linker=self`，Linux 静态产物无 libc）。
-- **验收**：`bench/` 与 C（`gcc -O2`）差距 ≤ 1.2×；开启/关闭优化开关对比可量化。
+- HIR：常量折叠、DCE、小函数内联、LICM；TCC：peephole 与 O1 调参；`bench/` 对比 C 基线。
+- **验收**：`bench/` 相对 `gcc -O2` ≤ 1.3×（TCC 后端不追求极致，但需可量化、可回归）。
 
 ### M8 · 工具链发布
-- `res/`（或 `dist/`）布局：`gtc` + `gtrt` + `stdlib` + 平台 `ld` 依赖说明；`build.ps1` / `build.sh`。
-- **验收**：干净 Windows/Linux 机器按文档一条命令构建并运行示例；发布产物附带 SHA256 与版本号。
+- `gtc` 单文件（内嵌 TCC + 运行时）、`stdlib`、双平台包；`res/`/`dist/` 布局与构建脚本。
+- **验收**：干净机器一条命令构建并运行示例；产物附版本与 SHA256。
 
 ---
 
@@ -139,38 +148,38 @@ GTlangV2/
 
 | 依赖 | 版本 | 用途 |
 | --- | --- | --- |
-| Rust (rustup) | stable ≥ 1.75 | 编译 `gtc` |
-| MinGW-w64（winlibs 发行版） | 提供 `ld.exe`（binutils ≥ 2.40） | 链接 COFF |
-| Windows SDK（可选） | — | 若改用 `link.exe` 链接则必需 |
-| TCC / g++ | 任意 | 仅作对照测试，不参与构建 |
+| MinGW-w64（winlibs） | gcc ≥ 13 | 发布版编译 `gtc` |
+| 随仓库构建的 TCC | 上游 ≥ 0.9.27 | 开发自举 + 内嵌后端（x86_64-win64） |
+| GNU make / PowerShell 7 | — | 构建脚本 |
+| TCC / g++ | 任意 | 仅对照测试，非必需 |
 
-- **移除**：`clang`、`lld-link`、`LLVM` 全部不再需要（旧 `build.bat` 中的 `GTC_CLANG`、`LLD_LINK` 逻辑删除）。
-- ABI：Win64，导入仅 `kernel32.dll`（首版），后续可走 NT 原生 API。
+- **移除**：`clang`、`lld-link`、`LLVM`（旧 `build.bat` 的 `GTC_CLANG`/`LLD_LINK` 逻辑删除）。
+- 旧 `tcc/` 目录仅作参考：其 `libtcc.dll` 为 32 位，V2 不使用。
 
 ### 6.2 Linux x64
 
 | 依赖 | 版本 | 用途 |
 | --- | --- | --- |
-| Rust (rustup) | stable ≥ 1.75 | 编译 `gtc` |
-| build-essential（`gcc`、`ld`、`make`） | Ubuntu 24.04 默认 | 链接 ELF64 |
-| `binutils`（`objdump`、`readelf`） | 默认 | 对拍与产物检查 |
+| gcc / binutils | Ubuntu 24.04 默认 | 发布版编译 + 对拍 |
+| 随仓库构建的 TCC | 上游 ≥ 0.9.27 | 开发自举 + 内嵌后端（x86_64-linux） |
+| make | 默认 | 构建 |
 
-- ABI：SysV x64；首版动态链接 libc，M7 起支持 `--static` 无 libc（直连 syscall）。
+- 链接由 libtcc 自带链接器完成（PE/ELF），**不需要系统 ld** 参与用户程序链接。
 
-### 6.3 构建与常用命令
+### 6.3 构建命令
 
 ```bash
-cargo build --release                    # 得到 target/release/gtc
-cargo test --workspace                   # 单元 + golden
-./target/release/gtc build examples/hello.gt -o hello
-./target/release/gtc emit --asm examples/hello.gt   # 查看汇编
+./tools/build.sh --dev        # TCC 自举编译 gtc（开发回路，秒级）
+./tools/build.sh --release    # gcc -O2 发布版
+./build/gtc build examples/hello.gt -o hello
+./build/gtc emit --c examples/hello.gt > hello.c   # 查看生成的 C
 ```
 
 ---
 
 ## 7. Linux 测试环境（GitHub Actions）
 
-采用**双平台矩阵**，Linux 侧使用官方 `ubuntu-24.04` runner 原生运行 ELF 产物（不引入 qemu，不做交叉模拟，避免"看似通过"）。
+双平台矩阵，Linux 侧用 `ubuntu-24.04` 原生运行 ELF 产物（不引入 qemu）。
 
 ```yaml
 name: ci
@@ -185,32 +194,32 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
         with:
-          components: rustfmt, clippy
+          submodules: recursive       # vendor/tinycc
       - name: Linux 依赖
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y build-essential binutils
-      - name: Windows 依赖（MinGW ld）
+        run: sudo apt-get update && sudo apt-get install -y build-essential
+      - name: Windows 依赖（MinGW + make）
         if: runner.os == 'Windows'
         run: |
-          choco install mingw -y --no-progress
+          choco install mingw make -y --no-progress
           echo "C:\ProgramData\chocolatey\bin" >> $env:GITHUB_PATH
-      - uses: Swatinem/rust-cache@v2
-      - run: cargo fmt --all -- --check
-      - run: cargo clippy --workspace -- -D warnings
-      - run: cargo test --workspace --all-targets
-      - name: 端到端（golden）
+      - name: 构建 TCC（双 target）
         shell: bash
-        run: |
-          cargo build --release
-          ./tools/run_golden.sh   # 编译 tests/golden/*.gt 并比对输出
+        run: ./tools/build_tcc.sh
+      - name: 构建 gtc
+        shell: bash
+        run: ./tools/build.sh --release
+      - name: 单元 + golden
+        shell: bash
+        run: ./tools/run_tests.sh
 ```
 
-补充策略：
-- **nightly 任务**：GC 压力测试 + `bench/` 性能门禁（超过基线 1.2× 即告警）。
-- **产物检查**：Linux 用 `readelf -r`、Windows 用 `dumpbin`/`llvm-objdump` 之外的 `objdump -d` 校验重定位与反汇编对拍。
-- 本机开发：可用 WSL2 同步跑同一套脚本，但**以 CI 结果为准**。
+补充：
+- **缓存**：TCC 与 `build/` 走 `actions/cache`，避免每次重编 vendor。
+- **nightly**：GC 压力 + `bench/` 性能门禁（超基线 1.3× 告警）。
+- **产物校验**：Linux `readelf -h/-l`、Windows `objdump -p` 检查 PE/ELF 头与 ABI 标记。
+- 本地开发可直接在 WSL2 跑同一脚本，但**以 CI 为准**。
 
 ---
 
@@ -218,12 +227,13 @@ jobs:
 
 | 层级 | 内容 | 平台 |
 | --- | --- | --- |
-| 单元 | lexer/parser/type/IR pass/编码器（编码→反汇编→再编码） | 双平台 |
-| 快照 | AST、HIR、LIR 文本快照 | 双平台 |
-| Golden | `.gt` 源码 + 期望 stdout/exit code | 双平台（结果必须一致） |
-| ABI | 与 C（gcc 编译的 `.c`）双向互调用例 | 双平台 |
+| 单元 | lexer/parser/type/HIR pass（C 单测头文件方式） | 双平台 |
+| 快照 | AST / HIR / 生成 C 的文本快照 | 双平台 |
+| 双路校验 | `--emit=c` 产物用 `gcc` 独立编译执行，与 TCC 后端结果比对 | 双平台 |
+| Golden | `.gt` + 期望 stdout/exit code | 双平台（结果必须一致） |
+| ABI | 与 C（gcc 编译）双向互调用例 | 双平台 |
 | GC | 多线程分配/晋升/并发标记/弱引用/终结器 | 双平台 |
-| 性能 | `bench/` 与 C 基线对比 | Linux 为主 |
+| 性能 | `bench/` 对比 C 基线 | Linux 为主 |
 
 ---
 
@@ -231,17 +241,19 @@ jobs:
 
 | 风险 | 影响 | 对策 |
 | --- | --- | --- |
-| x64 编码器正确性 | 高 | 表驱动编码 + 反汇编对拍 + 覆盖式单测；先做整数子集 |
-| 无暂停 GC 与栈映射 | 高 | safepoint 由编译器保证；先实现有界暂停版本，再逐步并发化；提供 `--gc=single-thread` 回退 |
-| Win/Linux ABI 差异 | 中 | `TargetAbi` 抽象（参数寄存器、栈对齐、影子空间、重定位类型）单一入口 |
-| 标准库缺口 | 中 | 分阶段最小集（core → io → fs → sync），旧 `gtlib` 作为行为参照 |
-| 依赖系统链接器 | 低 | `ld` 为构建期依赖；M7 评估自研链接器 |
-| 旧测试与所有权语义耦合 | 中 | 迁移时分类：语法/运行时用例保留，所有权诊断用例废弃 |
+| C 重写前端工作量大 | 高 | 按模块逐个移植（lexer→parser→sema），每步用旧用例回归；HIR 之前不追求性能 |
+| 生成 C 的性能不及自研后端 | 中 | 以"正确性 + 编译速度"优先；M7 用数据决定是否加 HIR 优化或 TCC peephole |
+| TCC 对 C99 子集支持有限 | 中 | 前端只用 TCC 可编译子集；CI 增加 "TCC 自举编译 gtc" 门禁 |
+| 诊断回映射失真 | 中 | `#line` + 显式 `__gt_loc()` 标记结合；快照测试锁定行列 |
+| 无全局暂停 GC | 高 | 帧描述表提供精确栈边界；先实现有界暂停版，再并发化；提供 `--gc=single-thread` 回退 |
+| 中文标识符 → C 符号 | 低 | 稳定 ASCII 修饰（`_gt_<id>_<hash>`）+ 符号表映射，确保 C 编译器接受 |
+| 双平台 ABI 差异 | 中 | 统一走 TCC 后端，由 TCC 负责 ABI；运行时按 `os_win.c`/`os_linux.c` 分派 |
 
 ---
 
 ## 10. 下一步（M0 立即可做）
 
-1. 建 workspace 与 7 个 crate 空壳，`gtc --version` 可跑。
-2. 落地 `.github/workflows/ci.yml` 双平台矩阵。
-3. 把旧仓库前端源码迁入 `crates/gtc_front`、`crates/gtc_sema`，删除 `own`，跑通 `gtc check`。
+1. 建 `src/` unity 骨架 + `tools/build.sh`/`build.ps1`，`gtc --version` 可跑。
+2. vendor TinyCC 源码，写 `build_tcc.sh` 构建 x86_64-win64 / x86_64-linux 静态库。
+3. 落地 `.github/workflows/ci.yml` 双平台矩阵。
+4. 开始 M1：先移植 lexer + parser，用旧仓库语法用例回归。
