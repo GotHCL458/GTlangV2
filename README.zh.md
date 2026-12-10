@@ -3,8 +3,6 @@
 **GTLang V2 是一门基于 LLVM 后端的静态类型、编译型、表达式导向编程语言，原生支持中文标识符。**
 
 > 🚧 **开发中。** 本仓库是下一代 GTLang 的新家。源码、文档与构建流程将随开发进展陆续加入。
->
-> 📐 **实施计划：**[docs/PLAN.md](docs/PLAN.md) —— C99 前端、自研且依赖自包含的 x64 后端与链接器（不依赖 LLVM/TCC）及 Windows/Linux 双平台测试环境。
 
 中文 | [English](README.md)
 

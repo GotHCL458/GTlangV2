@@ -28,3 +28,6 @@ desktop.ini
 # Temp
 *.log
 tmp/
+
+# AI-authored plan (not version-controlled)
+docs/PLAN.md

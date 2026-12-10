@@ -3,8 +3,6 @@
 **GTLang V2 is a statically-typed, compiled, expression-oriented programming language built on an LLVM backend, with native Chinese identifiers.**
 
 > 🚧 **Work in progress.** This repository is the new home for the next generation of GTLang. Source code, documentation, and the build pipeline will be added as development proceeds.
->
-> 📐 **Implementation plan:** [docs/PLAN.md](docs/PLAN.md) — C99 frontend, self-contained x64 backend and linker (no LLVM/TCC), and dual-platform (Windows/Linux x64) test setup.
 
 [中文](README.zh.md) | English
 
