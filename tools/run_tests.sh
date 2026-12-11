@@ -28,6 +28,17 @@ if "./build/gtc${EXE}" check tests/gt/bad_syntax.gt >/dev/null 2>&1; then
   exit 1
 fi
 
+echo "[test] frontend hello (strings/put)"
+"./build/gtc${EXE}" build tests/gt/hello.gt -o "./build/hello_demo${EXE}"
+hello_out="$("./build/hello_demo${EXE}")"
+hello_expect="$(printf 'hello, gt world!\n40 + 2 = 42\n-123\ntrue\nfalse')"
+if [[ "$hello_out" != "$hello_expect" ]]; then
+  echo "[test] FAIL: hello 输出不匹配" >&2
+  printf '%s\n' "$hello_out" >&2
+  exit 1
+fi
+rm -f "./build/hello_demo${EXE}"
+
 echo "[test] embedded tcc assertion"
 if [[ -f vendor/tinycc/libtcc.a ]]; then
   grep -q "TinyCC" <<<"$doctor_out" || { echo "[test] FAIL: embedded tcc expected but not reported" >&2; exit 1; }

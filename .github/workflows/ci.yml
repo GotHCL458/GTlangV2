@@ -57,6 +57,14 @@ jobs:
           set -e
           echo "front32 exit: $rc"
           test "$rc" -eq 42
+      - name: 字符串与 put 运行时（Linux 原生输出断言）
+        run: |
+          ./build/gtc build tests/gt/hello.gt --target=x86_64-linux -o /tmp/hello64
+          out="$(/tmp/hello64)"
+          test "$out" = "$(printf 'hello, gt world!\n40 + 2 = 42\n-123\ntrue\nfalse')"
+          ./build/gtc build tests/gt/hello.gt --target=i686-linux -o /tmp/hello32
+          out="$(/tmp/hello32)"
+          test "$out" = "$(printf 'hello, gt world!\n40 + 2 = 42\n-123\ntrue\nfalse')"
       - name: C 互操作（内嵌 TCC 目标文件 + LIR，原生运行）
         run: |
           printf 'int gt_add(int a,int b){return a+b;}\n' > /tmp/gtadd.c
@@ -136,6 +144,15 @@ jobs:
           set -e
           echo "front32 exit: $rc"
           test "$rc" -eq 42
+      - name: 字符串与 put 运行时（PE32+/PE32 原生输出断言）
+        shell: bash
+        run: |
+          ./build/gtc.exe build tests/gt/hello.gt --target=x86_64-win64 -o hello64.exe
+          out="$(./hello64.exe)"
+          test "$out" = "$(printf 'hello, gt world!\n40 + 2 = 42\n-123\ntrue\nfalse')"
+          ./build/gtc.exe build tests/gt/hello.gt --target=i686-win32 -o hello32.exe
+          out="$(./hello32.exe)"
+          test "$out" = "$(printf 'hello, gt world!\n40 + 2 = 42\n-123\ntrue\nfalse')"
       - name: C 互操作（内嵌 TCC/COFF + LIR，原生运行）
         shell: bash
         run: |

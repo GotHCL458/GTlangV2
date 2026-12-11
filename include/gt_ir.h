@@ -31,7 +31,8 @@ typedef enum GtOp {
     GT_OP_RET,
     GT_OP_SAFEPOINT,
     GT_OP_TRAP,
-    GT_OP_ARG, /* ops[0]=目标 vreg，ops[1]=参数序号（imm），从 ABI 入参位置读入 */
+    GT_OP_ARG,  /* ops[0]=目标 vreg，ops[1]=参数序号（imm），从 ABI 入参位置读入 */
+    GT_OP_ADDR, /* ops[0]=目标 vreg，ops[1]=符号：取符号地址（用于字符串字面量等） */
     GT_OP__COUNT
 } GtOp;
 

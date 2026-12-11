@@ -13,7 +13,7 @@ SRC_CORE := src/common.c src/diag.c src/platform.c src/encoding.c \
             src/x64/encode.c src/x64/disasm.c src/x64/stubs.c src/x64/regalloc.c src/x64/isel.c src/x64/abi.c \
             src/obj/obj.c src/obj/coff.c src/obj/elf.c src/obj/read.c src/obj/inspect.c src/link/pe.c src/link/elf64.c \
             src/front/lexer.c src/front/parser.c src/front/lower.c src/front/front.c \
-            src/runtime/minirt.c src/demo/hello_pe.c src/demo/isel_pe.c src/demo/cinterop.c \
+            src/runtime/minirt.c src/runtime/putrt.c src/demo/hello_pe.c src/demo/isel_pe.c src/demo/cinterop.c \
             src/cc/tcc_bridge.c
 SRC_GTC := src/gtc.c
 SRC_TEST := tests/unit/test_main.c

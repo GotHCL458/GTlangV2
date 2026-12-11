@@ -22,6 +22,30 @@ static bool has_main(GtFunc **funcs, uint32_t n) {
     return false;
 }
 
+/* 把字符串字面量写进 .rdata 并登记符号（LIR 里的 GT_OP_ADDR 已引用同名符号） */
+static void add_string_literals(GtObject *obj) {
+    uint32_t i, n = gt_front_string_count();
+    int sec = -1;
+    if (!n) return;
+    for (i = 0; i < obj->nsections; i++) {
+        if (strcmp(obj->sections[i].name, ".rdata") == 0) sec = (int)i;
+    }
+    if (sec < 0) {
+        uint32_t s = gt_obj_add_section(obj, ".rdata", GT_SEC_RDONLY, 1);
+        if (s == (uint32_t)-1) return;
+        sec = (int)s;
+    }
+    for (i = 0; i < n; i++) {
+        const GtStrLit *lit = gt_front_string_at(i);
+        uint32_t off;
+        if (!lit) continue;
+        off = gt_obj_reserve(obj, (uint32_t)sec, lit->len + 1);
+        gt_obj_write_bytes(obj, (uint32_t)sec, off, lit->data, lit->len);
+        gt_obj_write_bytes(obj, (uint32_t)sec, off + lit->len, "", 1);
+        gt_obj_add_symbol(obj, lit->name, GT_SYM_LOCAL, (uint32_t)sec, off, NULL);
+    }
+}
+
 int gt_front_check_source(const char *name, const char *src) {
     int errors = 0;
     uint32_t n = 0, i;
@@ -75,6 +99,8 @@ int gt_front_build_source(const char *name, const char *src, const char *target_
     if (!obj) return -1;
 
     gt_rt_add_exit(obj, abi);
+    gt_rt_add_puts(obj, abi);
+    add_string_literals(obj);
     if (win) {
         gt_rt_add_start(obj, abi, "main");
         entry = "__gt_start";

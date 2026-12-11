@@ -1,0 +1,11 @@
+// 字符串与 put/print 运行时演示。
+fn main() -> i64 {
+    put("hello, gt world!")
+    print("40 + 2 = ")
+    put(40 + 2)
+    put(-123)
+    put(true)
+    print(false)
+    put("")
+    return 0
+}

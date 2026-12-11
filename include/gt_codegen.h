@@ -37,4 +37,7 @@ void gt_rt_add_exit(GtObject *obj, const GtAbi *abi);
  * （静态 ELF 由链接器自带的 _start 负责，无需调用本函数。） */
 void gt_rt_add_start(GtObject *obj, const GtAbi *abi, const char *entry);
 
+/* 输出运行时：__gt_write / __gt_puts / __gt_puti（随目标 ABI 生成） */
+void gt_rt_add_puts(GtObject *obj, const GtAbi *abi);
+
 #endif /* GT_CODEGEN_H */

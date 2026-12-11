@@ -451,6 +451,20 @@ static void emit_inst(Cg *cg, const GtInst *ins) {
         }
         break;
     }
+    case GT_OP_ADDR: {
+        /* 取符号地址：64 位用 RIP 相对 LEA（PE/ELF 均为 REL32），32 位用绝对 imm32 */
+        if (cg->mode == GT_X64_MODE_64) {
+            GtMem rip = abs_mem();
+            rip.rip = true;
+            gt_x64_lea(cg->code, cg->mode, cg->s0, &rip);
+            add_reloc(cg, (uint32_t)cg->code->len - 4, ins->ops[1].sym, GT_RELOC_REL32);
+        } else {
+            gt_x64_mov_ri(cg->code, cg->mode, cg->s0, 0);
+            add_reloc(cg, (uint32_t)cg->code->len - 4, ins->ops[1].sym, GT_RELOC_ABS32);
+        }
+        write_vreg(cg, ins->ops[0].id, cg->s0);
+        break;
+    }
     case GT_OP_LOAD:
     case GT_OP_STORE:
         emit_load_store(cg, ins);

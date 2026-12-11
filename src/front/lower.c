@@ -72,10 +72,62 @@ static const char *ty_name(uint8_t t) {
     switch ((AstType)t) {
     case ATY_I64: return "i64";
     case ATY_BOOL: return "bool";
+    case ATY_STR: return "str";
     case ATY_VOID: return "void";
     case ATY_UNKNOWN: return "未知";
     default: return "不支持的类型";
     }
+}
+
+/* ---------------- 字符串字面量池 ---------------- */
+
+typedef struct StrEnt {
+    char *name;
+    char *data;
+    uint32_t len;
+} StrEnt;
+
+static StrEnt *g_str;
+static uint32_t g_nstr, g_capstr;
+
+static void reset_strs(void) {
+    uint32_t i;
+    for (i = 0; i < g_nstr; i++) {
+        free(g_str[i].name);
+        free(g_str[i].data);
+    }
+    free(g_str);
+    g_str = NULL;
+    g_nstr = g_capstr = 0;
+}
+
+static const char *str_intern(const char *s, uint32_t len) {
+    uint32_t i;
+    char nm[32];
+    for (i = 0; i < g_nstr; i++) {
+        if (g_str[i].len == len && (len == 0 || memcmp(g_str[i].data, s, len) == 0)) return g_str[i].name;
+    }
+    if (g_nstr == g_capstr) {
+        g_capstr = g_capstr ? g_capstr * 2 : 8;
+        g_str = (StrEnt *)gt_xrealloc(g_str, g_capstr * sizeof(StrEnt));
+    }
+    snprintf(nm, sizeof(nm), "__gt_s%u", g_nstr);
+    g_str[g_nstr].name = gt_xstrdup(nm);
+    g_str[g_nstr].data = (char *)gt_xmalloc(len ? len : 1);
+    if (len) memcpy(g_str[g_nstr].data, s, len);
+    g_str[g_nstr].len = len;
+    return g_str[g_nstr++].name;
+}
+
+uint32_t gt_front_string_count(void) { return g_nstr; }
+
+const GtStrLit *gt_front_string_at(uint32_t i) {
+    static GtStrLit v;
+    if (i >= g_nstr) return NULL;
+    v.name = g_str[i].name;
+    v.data = g_str[i].data;
+    v.len = g_str[i].len;
+    return &v;
 }
 
 static void lerr(Lo *lo, uint16_t line, uint16_t col, const char *code, const char *fmt, ...) {
@@ -460,11 +512,87 @@ static int32_t lower_logic(Lo *lo, AstBinOp op, int32_t a, AstExpr *rhs, uint8_t
     return dst;
 }
 
+static int32_t lower_str_lit(Lo *lo, const char *s) {
+    const char *sym = str_intern(s, (uint32_t)strlen(s));
+    int32_t r = new_vreg(lo);
+    GtOperand ops[2];
+    ops[0] = gt_op_vreg(r, 8);
+    ops[1] = gt_op_sym(sym, 8);
+    emit(lo, GT_OP_ADDR, ops, 2);
+    return r;
+}
+
+static void call_void1(Lo *lo, const char *sym, int32_t arg) {
+    GtOperand ops[3];
+    int32_t dst = new_vreg(lo);
+    ops[0] = gt_op_vreg(dst, 8);
+    ops[1] = gt_op_sym(gt_func_intern(lo->f, sym), 8);
+    ops[2] = gt_op_vreg(arg, 8);
+    emit(lo, GT_OP_SAFEPOINT, NULL, 0);
+    emit(lo, GT_OP_CALL, ops, 3);
+}
+
+static void print_bool(Lo *lo, int32_t v) {
+    PList end_pl;
+    uint32_t t_b, f_b, end_b;
+    GtOperand jcc[2];
+    memset(&end_pl, 0, sizeof(end_pl));
+    t_b = mkblock(lo);
+    f_b = mkblock(lo);
+    emit_cmp_zero(lo, v);
+    jcc[0] = gt_op_imm((int64_t)GT_CC_E, 8);
+    jcc[1] = gt_op_label(f_b);
+    emit(lo, GT_OP_JCC, jcc, 2);
+    lo->cur_term = 1;
+    gb(lo, t_b);
+    call_void1(lo, "__gt_puts", lower_str_lit(lo, "true"));
+    emit_jmp_pending(lo, &end_pl);
+    gb(lo, f_b);
+    call_void1(lo, "__gt_puts", lower_str_lit(lo, "false"));
+    emit_jmp_pending(lo, &end_pl);
+    end_b = mkblock(lo);
+    plist_patch(lo, &end_pl, end_b);
+    gb(lo, end_b);
+}
+
+/* put(x) / print(x)：按类型分派到运行时 */
+static int32_t lower_print(Lo *lo, AstExpr *e, int newline, uint8_t *ty) {
+    uint32_t i;
+    if (e->u.call.nargs > 6) {
+        lerr(lo, e->line, e->col, "E601", "put/print 最多支持 6 个实参");
+    }
+    for (i = 0; i < e->u.call.nargs && i < 6; i++) {
+        uint8_t at = ATY_UNKNOWN;
+        int32_t v = lower_expr(lo, e->u.call.args[i], &at);
+        if (at == ATY_STR) call_void1(lo, "__gt_puts", v);
+        else if (at == ATY_I64) call_void1(lo, "__gt_puti", v);
+        else if (at == ATY_BOOL) print_bool(lo, v);
+        else if (at == ATY_VOID) {
+        } else if (at == ATY_UNKNOWN) {
+        } else {
+            lerr(lo, e->u.call.args[i]->line, e->u.call.args[i]->col, "E405", "put/print 暂不支持该类型（%s）",
+                 ty_name(at));
+        }
+    }
+    if (newline) call_void1(lo, "__gt_puts", lower_str_lit(lo, "\n"));
+    *ty = ATY_VOID;
+    {
+        int32_t d = new_vreg(lo);
+        emit_move_imm(lo, d, 0);
+        return d;
+    }
+}
+
 static int32_t lower_call(Lo *lo, AstExpr *e, uint8_t *ty) {
     FnSig *sig;
     uint32_t i, nargs = e->u.call.nargs;
     int32_t dst;
     GtOperand ops[8];
+    if (e->u.call.callee->kind == AX_IDENT) {
+        const char *nm = e->u.call.callee->u.ident.name;
+        if (strcmp(nm, "put") == 0) return lower_print(lo, e, 1, ty);
+        if (strcmp(nm, "print") == 0) return lower_print(lo, e, 0, ty);
+    }
     if (e->u.call.callee->kind != AX_IDENT) {
         lerr(lo, e->line, e->col, "E603", "调用目标必须是函数名（成员/表达式调用暂不支持）");
         *ty = ATY_UNKNOWN;
@@ -591,6 +719,15 @@ static int32_t lower_binary(Lo *lo, AstExpr *e, uint8_t *ty) {
     {
         int32_t b = lower_expr(lo, e->u.bin.r, &rt);
         bool is_cmp = op == AB_EQ || op == AB_NE || op == AB_LT || op == AB_LE || op == AB_GT || op == AB_GE;
+        if (lt == ATY_STR || rt == ATY_STR) {
+            lerr(lo, e->line, e->col, "E203", "字符串暂不支持算术/比较运算");
+            *ty = ATY_UNKNOWN;
+            {
+                int32_t d = new_vreg(lo);
+                emit_move_imm(lo, d, 0);
+                return d;
+            }
+        }
         if (!is_cmp && (lt == ATY_BOOL || rt == ATY_BOOL)) {
             lerr(lo, e->line, e->col, "E203", "算术/位运算不支持 bool（%s）", ty_name(lt == ATY_BOOL ? lt : rt));
         }
@@ -629,6 +766,12 @@ static int32_t lower_unary(Lo *lo, AstExpr *e, uint8_t *ty) {
     int32_t v = lower_expr(lo, e->u.un.sub, &st);
     int32_t dst = new_vreg(lo);
     GtOperand ops[2];
+    if (st == ATY_STR) {
+        lerr(lo, e->line, e->col, "E203", "字符串暂不支持一元运算");
+        *ty = ATY_UNKNOWN;
+        emit_move_imm(lo, dst, 0);
+        return dst;
+    }
     ops[0] = gt_op_vreg(dst, 8);
     ops[1] = gt_op_vreg(v, 8);
     if (e->u.un.op == AU_NEG) {
@@ -686,6 +829,16 @@ static int32_t lower_expr(Lo *lo, AstExpr *e, uint8_t *out_ty) {
     }
     case AX_IDENT:
         return lower_ident_value(lo, e, out_ty);
+    case AX_STR: {
+        const char *sym = str_intern(e->u.str, (uint32_t)strlen(e->u.str));
+        int32_t r = new_vreg(lo);
+        GtOperand ops[2];
+        ops[0] = gt_op_vreg(r, 8);
+        ops[1] = gt_op_sym(sym, 8);
+        emit(lo, GT_OP_ADDR, ops, 2);
+        *out_ty = ATY_STR;
+        return r;
+    }
     case AX_UNARY:
         return lower_unary(lo, e, out_ty);
     case AX_BINARY:
@@ -1150,6 +1303,7 @@ GtFunc **gt_front_lower_source(const char *name, const char *src, uint32_t *out_
 
     if (errors) *errors = 0;
     if (out_n) *out_n = 0;
+    reset_strs();
     memset(&toks, 0, sizeof(toks));
     if (!gt_lex_all(name, src, &toks, &lex_errors)) {
         if (errors) *errors = lex_errors;

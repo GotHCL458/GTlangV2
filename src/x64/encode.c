@@ -260,6 +260,13 @@ void gt_x64_movzx(GtBuf *b, GtX64Mode m, int dst, int src, int src_size) {
     gt_buf_u8(b, modrm_reg(dst, src));
 }
 
+void gt_x64_movzx_r_m(GtBuf *b, GtX64Mode m, int dst, const GtMem *mem, int src_size) {
+    emit_rex(b, m, m == GT_X64_MODE_64, dst >= 8, mem_rex_x(mem), mem_rex_b(mem));
+    gt_buf_u8(b, 0x0F);
+    gt_buf_u8(b, (uint8_t)(src_size == 1 ? 0xB6 : 0xB7));
+    emit_mem(b, m, dst, mem);
+}
+
 void gt_x64_movsx(GtBuf *b, GtX64Mode m, int dst, int src, int src_size) {
     emit_rex(b, m, m == GT_X64_MODE_64, dst >= 8, false, src >= 8);
     gt_buf_u8(b, 0x0F);
@@ -285,6 +292,12 @@ void gt_x64_idiv(GtBuf *b, GtX64Mode m, int reg) {
     emit_rex(b, m, m == GT_X64_MODE_64, false, false, reg >= 8);
     gt_buf_u8(b, 0xF7);
     gt_buf_u8(b, modrm_reg(7, reg));
+}
+
+void gt_x64_idiv_m(GtBuf *b, GtX64Mode m, const GtMem *mem) {
+    emit_rex(b, m, m == GT_X64_MODE_64, false, mem_rex_x(mem), mem_rex_b(mem));
+    gt_buf_u8(b, 0xF7);
+    emit_mem(b, m, 7, mem);
 }
 
 void gt_x64_neg(GtBuf *b, GtX64Mode m, int reg) {

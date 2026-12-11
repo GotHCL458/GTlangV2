@@ -119,6 +119,7 @@ static AstType parse_type(Ps *p) {
         return ATY_I64;
     }
     if (strcmp(t->text, "bool") == 0) return ATY_BOOL;
+    if (strcmp(t->text, "str") == 0 || strcmp(t->text, "string") == 0) return ATY_STR;
     if (strcmp(t->text, "void") == 0) return ATY_VOID;
     gt_diag(GT_DIAG_ERROR, "%s:%u:%u: E004: 暂不支持的类型 `%s`（当前仅 i64/int/bool/void）", p->name,
             (unsigned)t->line, (unsigned)t->col, t->text);
@@ -276,12 +277,12 @@ static AstExpr *parse_primary(Ps *p) {
         p->errors++;
         p->failed = true;
         return NULL;
-    case GT_TK_STRING:
-        gt_diag(GT_DIAG_ERROR, "%s:%u:%u: E004: 暂不支持字符串字面量（当前语法子集无字符串/标准库）", p->name,
-                (unsigned)t->line, (unsigned)t->col);
-        p->errors++;
-        p->failed = true;
-        return NULL;
+    case GT_TK_STRING: {
+        AstExpr *e = new_expr(AX_STR, t->line, t->col);
+        e->u.str = dup_text(t->text);
+        advance(p);
+        return e;
+    }
     case GT_TK_LPAREN: {
         AstExpr *e;
         advance(p);
@@ -911,6 +912,9 @@ static void free_body(AstStmt **body, uint32_t n) {
 static void free_expr(AstExpr *e) {
     if (!e) return;
     switch ((AstExprKind)e->kind) {
+    case AX_STR:
+        free(e->u.str);
+        break;
     case AX_IDENT:
         free(e->u.ident.name);
         break;

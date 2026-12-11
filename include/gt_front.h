@@ -19,4 +19,15 @@ int gt_front_build_source(const char *name, const char *src, const char *target_
 typedef struct GtFunc GtFunc;
 GtFunc **gt_front_lower_source(const char *name, const char *src, uint32_t *out_n, int *errors);
 
+/* 字符串字面量表：由 gt_front_lower_source 填充，随下一次 lower 重置。
+ * data 不以 NUL 结尾，len 为字节数（编译期会补 NUL 写入 .rdata）。 */
+typedef struct GtStrLit {
+    const char *name;
+    const char *data;
+    uint32_t len;
+} GtStrLit;
+
+uint32_t gt_front_string_count(void);
+const GtStrLit *gt_front_string_at(uint32_t i);
+
 #endif /* GT_FRONT_H */

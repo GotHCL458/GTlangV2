@@ -944,7 +944,9 @@ static void test_front_check(void) {
     CHECK(gt_front_check_source("ok.gt", "fn main() -> i64 { return 40 + 2 }\n") == 0);
     CHECK(gt_front_check_source("bad.gt", "fn main( {\n") > 0);
     CHECK(gt_front_check_source("type.gt", "fn main() -> i64 { x := true + 1\n return 0 }\n") > 0);
-    CHECK(gt_front_check_source("str.gt", "fn main() { put(\"hi\") }\n") > 0);
+    CHECK(gt_front_check_source("str.gt", "fn main() { put(\"hi\") }\n") == 0);
+    CHECK(gt_front_check_source("strarith.gt", "fn main() -> i64 { return \"a\" + 1 }\n") > 0);
+    CHECK(gt_front_check_source("puti.gt", "fn main() -> i64 { put(42)\n print(true)\n return 0 }\n") == 0);
     CHECK(gt_front_check_source("for.gt",
                                 "fn main() -> i64 { s := 0\n for i in 0..3 { s += i }\n return s }\n") == 0);
 }
@@ -1000,6 +1002,28 @@ static void test_front_build(void) {
     CHECK(gt_front_build_source("nomain.gt", "fn f() -> i64 { return 1 }\n", "x86_64-win64", "gt_front_none.exe", err,
                                 sizeof(err)) != 0);
     remove("gt_front_none.exe");
+
+    /* 字符串 + put：四目标都应成功出产物 */
+    {
+        const char *hello = "fn main() -> i64 {\n put(\"hi\")\n put(42)\n return 0\n}\n";
+        err[0] = '\0';
+        CHECK(gt_front_build_source("hello.gt", hello, "x86_64-win64", "gt_front_hello.exe", err, sizeof(err)) == 0);
+        CHECK(gt_front_string_count() >= 2); /* "hi" 与换行 */
+        f = fopen("gt_front_hello.exe", "rb");
+        CHECK(f != NULL);
+        if (f) {
+            n = fread(h, 1, sizeof(h), f);
+            fclose(f);
+            CHECK(n >= 0x98 && h[0] == 'M' && h[1] == 'Z');
+        }
+        remove("gt_front_hello.exe");
+        CHECK(gt_front_build_source("hello.gt", hello, "i686-win32", "gt_front_hello32.exe", err, sizeof(err)) == 0);
+        remove("gt_front_hello32.exe");
+        CHECK(gt_front_build_source("hello.gt", hello, "x86_64-linux", "gt_front_hello.elf", err, sizeof(err)) == 0);
+        remove("gt_front_hello.elf");
+        CHECK(gt_front_build_source("hello.gt", hello, "i686-linux", "gt_front_hello32.elf", err, sizeof(err)) == 0);
+        remove("gt_front_hello32.elf");
+    }
 }
 
 int main(void) {

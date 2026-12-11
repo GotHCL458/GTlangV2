@@ -129,6 +129,7 @@ typedef enum AstType {
     ATY_UNKNOWN = 0,
     ATY_I64,
     ATY_BOOL,
+    ATY_STR,
     ATY_VOID,
     ATY_OTHER
 } AstType;
@@ -143,6 +144,7 @@ typedef enum AstExprKind {
     AX_BINARY,
     AX_CALL,
     AX_IF,
+    AX_STR,
     AX_ERROR
 } AstExprKind;
 
@@ -184,6 +186,7 @@ typedef struct AstExpr {
     uint16_t col;
     union {
         int64_t ival;
+        char *str; /* AX_STR：已解码的字节串 */
         struct {
             char *name;
         } ident;

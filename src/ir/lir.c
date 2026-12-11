@@ -5,7 +5,7 @@
 static const char *const k_op_names[GT_OP__COUNT] = {
     "nop",   "mov",  "add", "sub",  "mul",   "div",  "mod", "and", "or", "xor", "not", "neg", "shl",
     "shr",   "sar",  "cmp", "test", "lea",   "load", "store", "jmp", "jcc", "call", "ret", "safepoint",
-    "trap",  "arg",
+    "trap",  "arg",  "addr",
 };
 
 const char *gt_op_name(GtOp op) {
@@ -37,6 +37,7 @@ bool gt_op_defines_first(GtOp op) {
     case GT_OP_LOAD:
     case GT_OP_CALL:
     case GT_OP_ARG:
+    case GT_OP_ADDR:
         return true;
     default:
         return false;
