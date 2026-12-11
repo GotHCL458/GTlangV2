@@ -10,7 +10,6 @@ typedef struct LSec {
     char name[16];
     uint8_t *data;
     uint32_t size;
-    uint32_t capacity;
     uint32_t flags;
     uint32_t rva;
     uint32_t foff;
@@ -44,22 +43,14 @@ static int find_section(const GtObject *o, const char *name) {
     return -1;
 }
 
-static int resolve_symbol(const GtObject *o, LSec *secs, uint32_t nsyms_unused, const char *name, uint32_t *out) {
-    const GtSymbol *s;
-    GT_UNUSED(nsyms_unused);
-    s = gt_obj_find_symbol(o, name);
-    if (!s) return -1;
-    if (s->kind == GT_SYM_IMPORT) {
-        /* 由调用方通过 iat 表单独处理，这里不应命中 */
-        return -1;
-    }
-    if (s->section >= o->nsections) return -1;
-    *out = secs[s->section].rva + s->offset;
-    return 0;
+static int obj_sec_to_out(int obj_idx, const int *sec_map) {
+    if (obj_idx < 0 || obj_idx >= GT_MAX_SECTIONS) return -1;
+    return sec_map[obj_idx];
 }
 
 int gt_pe_link(const GtObject *o, const char *path, const char *entry, char *err, size_t errcap) {
-    LSec secs[GT_MAX_SECTIONS + 2];
+    LSec secs[GT_MAX_SECTIONS + 4];
+    int sec_map[GT_MAX_SECTIONS];
     uint32_t nsec = 0;
     uint32_t i, r;
     uint32_t nimports = 0;
@@ -71,9 +62,8 @@ int gt_pe_link(const GtObject *o, const char *path, const char *entry, char *err
     uint32_t rdata_extra_base = 0;
     uint32_t idata_size;
     uint32_t entry_rva = 0;
-    uint32_t headers_size;
-    uint32_t size_of_image;
-    int text_i, rdata_i, idata_i, rdata_sec = -1;
+    uint32_t headers_size, size_of_image;
+    int text_i, rdata_i, idata_i = -1, rdata_sec = -1;
     GtBuf *out = NULL;
     FILE *f = NULL;
     int rc = -1;
@@ -81,45 +71,45 @@ int gt_pe_link(const GtObject *o, const char *path, const char *entry, char *err
 
     if (!o || !path || !entry) {
         if (err && errcap) snprintf(err, errcap, "pe: 参数无效\n");
-        goto done;
+        return -1;
     }
     memset(secs, 0, sizeof(secs));
+    for (i = 0; i < GT_MAX_SECTIONS; i++) sec_map[i] = -1;
 
-    /* 1) 复制对象里的段 */
+    /* 1) 复制非空段（空段会产生非法 PE 镜像，直接跳过） */
     for (i = 0; i < o->nsections; i++) {
         const GtSection *s = &o->sections[i];
+        if (s->buf->len == 0) continue;
         snprintf(secs[nsec].name, sizeof(secs[nsec].name), "%s", s->name);
         secs[nsec].size = (uint32_t)s->buf->len;
-        secs[nsec].capacity = secs[nsec].size;
-        secs[nsec].data = (uint8_t *)gt_xcalloc(secs[nsec].size ? secs[nsec].size : 1, 1);
-        if (secs[nsec].size) memcpy(secs[nsec].data, s->buf->data, secs[nsec].size);
+        secs[nsec].data = (uint8_t *)gt_xmalloc(secs[nsec].size);
+        memcpy(secs[nsec].data, s->buf->data, secs[nsec].size);
         secs[nsec].flags = s->flags;
+        sec_map[i] = (int)nsec;
         nsec++;
     }
-    text_i = find_section(o, ".text");
+    text_i = obj_sec_to_out(find_section(o, ".text"), sec_map);
     rdata_i = find_section(o, ".rdata");
-    rdata_sec = rdata_i;
+    rdata_sec = obj_sec_to_out(rdata_i, sec_map);
     if (text_i < 0) {
-        if (err && errcap) snprintf(err, errcap, "pe: 缺少 .text 段\n");
+        if (err && errcap) snprintf(err, errcap, "pe: 缺少非空 .text\n");
         goto done;
     }
 
-    /* 2) 收集导入符号（单一 DLL） */
+    /* 2) 收集导入（单一 DLL） */
     for (i = 0; i < o->nsyms; i++) {
         const GtSymbol *s = &o->syms[i];
-        if (s->kind != GT_SYM_IMPORT) continue;
+        if (s->kind != GT_SYM_IMPORT || strncmp(s->name, "__imp_", 6) != 0) continue;
         if (nimports >= 64) {
             if (err && errcap) snprintf(err, errcap, "pe: 导入符号过多\n");
             goto done;
         }
-        if (strncmp(s->name, "__imp_", 6) != 0) continue;
         if (!dll && s->dll[0]) dll = s->dll;
         if (dll && s->dll[0] && strcmp(dll, s->dll) != 0) {
-            if (err && errcap) snprintf(err, errcap, "pe: 暂只支持单一 DLL（%s / %s）", dll, s->dll);
+            if (err && errcap) snprintf(err, errcap, "pe: 暂只支持单一 DLL\n");
             goto done;
         }
-        import_idx[nimports] = i;
-        nimports++;
+        import_idx[nimports++] = i;
     }
 
     /* 3) .rdata 追加 hint/name 与 DLL 名 */
@@ -127,7 +117,7 @@ int gt_pe_link(const GtObject *o, const char *path, const char *entry, char *err
         const GtSymbol *s = &o->syms[import_idx[i]];
         const char *fn = s->name + 6;
         name_off[i] = (uint32_t)rdata_extra->len;
-        gt_buf_u16(rdata_extra, 0); /* Hint */
+        gt_buf_u16(rdata_extra, 0);
         gt_buf_add(rdata_extra, fn, strlen(fn) + 1);
         if (rdata_extra->len & 1u) gt_buf_u8(rdata_extra, 0);
     }
@@ -137,34 +127,31 @@ int gt_pe_link(const GtObject *o, const char *path, const char *entry, char *err
         if (rdata_extra->len & 1u) gt_buf_u8(rdata_extra, 0);
     }
 
-    /* 4) 追加 .rdata / .idata 段头 */
+    /* 4) 需要时创建 .rdata，再创建 .idata */
     if (rdata_sec < 0 && rdata_extra->len) {
         snprintf(secs[nsec].name, sizeof(secs[nsec].name), ".rdata");
         secs[nsec].flags = GT_SEC_RDONLY;
-        rdata_sec = (int)nsec;
-        nsec++;
+        rdata_sec = (int)nsec++;
     }
     idata_size = 40 + (nimports + 1) * 8 + (nimports + 1) * 8;
     idata_i = (int)nsec;
-    snprintf(secs[idata_i].name, sizeof(secs[idata_i].name), ".idata");
-    secs[idata_i].flags = GT_SEC_DATA;
-    secs[idata_i].size = idata_size;
-    secs[idata_i].capacity = idata_size;
-    secs[idata_i].data = (uint8_t *)gt_xcalloc(idata_size, 1);
+    snprintf(secs[nsec].name, sizeof(secs[nsec].name), ".idata");
+    secs[nsec].flags = GT_SEC_DATA;
+    secs[nsec].size = idata_size;
+    secs[nsec].data = (uint8_t *)gt_xcalloc(idata_size, 1);
     nsec++;
 
-    /* 把 rdata_extra 并入 .rdata */
     if (rdata_sec >= 0 && rdata_extra->len) {
         LSec *rs = &secs[rdata_sec];
         uint32_t old = rs->size;
         rdata_extra_base = old;
         rs->size = old + (uint32_t)rdata_extra->len;
-        rs->capacity = rs->size;
-        rs->data = (uint8_t *)gt_xrealloc(rs->data, rs->size);
+        rs->data = (uint8_t *)gt_xrealloc(rs->data ? rs->data : NULL, rs->size);
+        if (!rs->data) goto done;
         memcpy(rs->data + old, rdata_extra->data, rdata_extra->len);
     }
 
-    /* 5) 布局 RVA 与文件偏移 */
+    /* 5) 布局 */
     {
         uint32_t rva = 0x1000;
         for (i = 0; i < nsec; i++) {
@@ -182,22 +169,19 @@ int gt_pe_link(const GtObject *o, const char *path, const char *entry, char *err
         }
     }
 
-    /* 6) 填充导入表（ILT/IAT/descriptor） */
+    /* 6) 导入表内容 */
     {
         LSec *id = &secs[idata_i];
         LSec *rd = rdata_sec >= 0 ? &secs[rdata_sec] : NULL;
         uint32_t ilt_rva = id->rva + 40;
         uint32_t iat_rva = ilt_rva + (nimports + 1) * 8;
         if (dll && rd) {
-            /* descriptor 0 */
-            uint32_t off = 0;
-            uint32_t v;
-            v = ilt_rva;
-            memcpy(id->data + off, &v, 4);
+            uint32_t v = ilt_rva;
+            memcpy(id->data, &v, 4);
             v = rd->rva + rdata_extra_base + dll_off;
-            memcpy(id->data + off + 12, &v, 4);
+            memcpy(id->data + 12, &v, 4);
             v = iat_rva;
-            memcpy(id->data + off + 16, &v, 4);
+            memcpy(id->data + 16, &v, 4);
         }
         for (i = 0; i < nimports; i++) {
             uint32_t v = rd->rva + rdata_extra_base + name_off[i];
@@ -207,15 +191,19 @@ int gt_pe_link(const GtObject *o, const char *path, const char *entry, char *err
         }
     }
 
-    /* 7) 补重定位 */
+    /* 7) 重定位 */
     for (r = 0; r < o->nrelocs; r++) {
         const GtReloc *rel = &o->relocs[r];
-        uint32_t target = 0;
         const GtSymbol *s = gt_obj_find_symbol(o, rel->sym);
+        int out_rel = obj_sec_to_out((int)rel->section, sec_map);
+        int out_sym;
+        uint32_t target, site;
+
         if (!s) {
             if (err && errcap) snprintf(err, errcap, "pe: 未定义符号 %s\n", rel->sym);
             goto done;
         }
+        if (out_rel < 0) continue; /* 段被跳过 */
         if (s->kind == GT_SYM_IMPORT) {
             uint32_t k;
             int found = 0;
@@ -231,36 +219,49 @@ int gt_pe_link(const GtObject *o, const char *path, const char *entry, char *err
                 goto done;
             }
         } else {
-            if (s->section >= o->nsections || rel->section >= nsec) {
-                if (err && errcap) snprintf(err, errcap, "pe: 符号段无效 %s\n", rel->sym);
+            out_sym = obj_sec_to_out((int)s->section, sec_map);
+            if (out_sym < 0) {
+                if (err && errcap) snprintf(err, errcap, "pe: 符号所在段被跳过 %s\n", rel->sym);
                 goto done;
             }
-            target = secs[s->section].rva + s->offset;
+            target = secs[out_sym].rva + s->offset;
         }
-        if (rel->section >= nsec || rel->offset + 4 > secs[rel->section].size) {
-            if (err && errcap) snprintf(err, errcap, "pe: 重定位位置越界 %s\n", rel->sym);
-            goto done;
-        }
+        site = secs[out_rel].rva + rel->offset;
         if (rel->kind == GT_RELOC_REL32) {
-            int32_t disp = (int32_t)((int64_t)target + rel->addend - (int64_t)(secs[rel->section].rva + rel->offset + 4));
-            memcpy(secs[rel->section].data + rel->offset, &disp, 4);
+            int32_t disp;
+            if (rel->offset + 4 > secs[out_rel].size) {
+                if (err && errcap) snprintf(err, errcap, "pe: REL32 越界 %s\n", rel->sym);
+                goto done;
+            }
+            disp = (int32_t)((int64_t)target + rel->addend - (int64_t)(site + 4));
+            memcpy(secs[out_rel].data + rel->offset, &disp, 4);
         } else {
             uint64_t va = IMAGE_BASE + target + (uint64_t)rel->addend;
-            if (rel->offset + 8 > secs[rel->section].size) {
-                if (err && errcap) snprintf(err, errcap, "pe: ABS64 越界\n");
+            if (rel->offset + 8 > secs[out_rel].size) {
+                if (err && errcap) snprintf(err, errcap, "pe: ABS64 越界 %s\n", rel->sym);
                 goto done;
             }
-            memcpy(secs[rel->section].data + rel->offset, &va, 8);
+            memcpy(secs[out_rel].data + rel->offset, &va, 8);
         }
     }
 
     /* 8) 入口 */
-    if (resolve_symbol(o, secs, nsec, entry, &entry_rva) != 0) {
-        if (err && errcap) snprintf(err, errcap, "pe: 找不到入口符号 %s\n", entry);
-        goto done;
+    {
+        const GtSymbol *s = gt_obj_find_symbol(o, entry);
+        int out_sym;
+        if (!s || s->kind == GT_SYM_IMPORT) {
+            if (err && errcap) snprintf(err, errcap, "pe: 找不到入口 %s\n", entry);
+            goto done;
+        }
+        out_sym = obj_sec_to_out((int)s->section, sec_map);
+        if (out_sym < 0) {
+            if (err && errcap) snprintf(err, errcap, "pe: 入口段被跳过 %s\n", entry);
+            goto done;
+        }
+        entry_rva = secs[out_sym].rva + s->offset;
     }
 
-    /* 9) 写 PE 头 */
+    /* 9) PE 头 */
     out = gt_buf_new();
     {
         uint8_t dos[0x80];
@@ -279,14 +280,14 @@ int gt_pe_link(const GtObject *o, const char *path, const char *entry, char *err
         put_u32(out, 0);
         put_u32(out, 0);
         put_u16(out, 240);
-        put_u16(out, 0x0022); /* EXECUTABLE_IMAGE | LARGE_ADDRESS_AWARE */
+        put_u16(out, 0x0022);
 
         for (i = 0; i < nsec; i++) {
             if (secs[i].flags & GT_SEC_TEXT) size_code += align_up(secs[i].size, FILE_ALIGN);
             else size_init += align_up(secs[i].size, FILE_ALIGN);
         }
 
-        put_u16(out, 0x20B); /* PE32+ */
+        put_u16(out, 0x20B);
         gt_buf_u8(out, 1);
         gt_buf_u8(out, 0);
         put_u32(out, size_code);
@@ -307,7 +308,7 @@ int gt_pe_link(const GtObject *o, const char *path, const char *entry, char *err
         put_u32(out, size_of_image);
         put_u32(out, headers_size);
         put_u32(out, 0);
-        put_u16(out, 3); /* CONSOLE */
+        put_u16(out, 3);
         put_u16(out, 0);
         put_u64(out, 0x100000);
         put_u64(out, 0x1000);
@@ -327,7 +328,6 @@ int gt_pe_link(const GtObject *o, const char *path, const char *entry, char *err
                 put_u32(out, 0);
             }
         }
-
         for (i = 0; i < nsec; i++) {
             put_name8(out, secs[i].name);
             put_u32(out, secs[i].size);
@@ -343,7 +343,7 @@ int gt_pe_link(const GtObject *o, const char *path, const char *entry, char *err
         while (out->len < headers_size) gt_buf_u8(out, 0);
     }
 
-    /* 10) 写段数据 */
+    /* 10) 段数据 */
     for (i = 0; i < nsec; i++) {
         uint32_t raw = align_up(secs[i].size, FILE_ALIGN);
         gt_buf_add(out, secs[i].data, secs[i].size);
