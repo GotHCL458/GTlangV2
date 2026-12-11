@@ -29,5 +29,19 @@ desktop.ini
 *.log
 tmp/
 
+# Build output
+build/
+
+# vendor/tinycc build artifacts
+vendor/tinycc/config.h
+vendor/tinycc/config.mak
+vendor/tinycc/libtcc.a
+vendor/tinycc/libtcc1.a
+vendor/tinycc/*.o
+vendor/tinycc/*.exe
+vendor/tinycc/dist/
+vendor/tinycc/lib/tcc/
+
+
 # AI-authored plan (not version-controlled)
 docs/PLAN.md

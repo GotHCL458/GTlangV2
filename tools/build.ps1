@@ -1,0 +1,32 @@
+# 本地（Windows）开发构建：使用 clang（不依赖 MinGW）；CI 使用 make + MinGW
+param(
+    [switch]$Dev
+)
+
+$ErrorActionPreference = 'Stop'
+$root = Split-Path -Parent $PSScriptRoot
+$build = Join-Path $root 'build'
+New-Item -ItemType Directory -Force -Path $build | Out-Null
+
+$srcs = @(
+    'src/common.c', 'src/diag.c', 'src/platform.c',
+    'src/ir/lir.c', 'src/ir/verify.c', 'src/ir/dump.c',
+    'src/x64/encode.c', 'src/x64/disasm.c', 'src/x64/stubs.c',
+    'src/cc/tcc_bridge.c'
+) | ForEach-Object { Join-Path $root $_ }
+
+$common = @('-std=c99', '-Wall', '-Wextra', '-Wno-unused-parameter', "-I$(Join-Path $root 'include')", '-DGT_NO_TCC', '-D_CRT_SECURE_NO_WARNINGS')
+if ($Dev) { $common += @('-O0', '-g') } else { $common += '-O2' }
+
+Push-Location $root
+try {
+    & clang @common @srcs (Join-Path $root 'src/gtc.c') -o (Join-Path $build 'gtc.exe')
+    if ($LASTEXITCODE -ne 0) { throw 'clang: gtc build failed' }
+
+    & clang @common @srcs (Join-Path $root 'tests/unit/test_main.c') -o (Join-Path $build 'gtc_unit_tests.exe')
+    if ($LASTEXITCODE -ne 0) { throw 'clang: unit tests build failed' }
+} finally {
+    Pop-Location
+}
+
+Write-Host '[build] build\gtc.exe, build\gtc_unit_tests.exe'

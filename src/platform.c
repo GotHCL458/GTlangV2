@@ -1,0 +1,133 @@
+#include "gt_platform.h"
+
+#include "gt_cc.h"
+#include "gt_common.h"
+
+#if defined(_WIN32)
+#define GT_HOST_WINDOWS 1
+#else
+#define GT_HOST_WINDOWS 0
+#endif
+
+static const GtPlatform g_platform = {
+#if GT_HOST_WINDOWS
+    GT_PLATFORM_WINDOWS, "windows", "x86_64-win64", "PE/COFF", ".exe", '\\'
+#else
+    GT_PLATFORM_LINUX, "linux", "x86_64-linux", "ELF64", "", '/'
+#endif
+};
+
+const GtPlatform *gt_platform(void) {
+    return &g_platform;
+}
+
+const char *gt_platform_version_line(void) {
+#if GT_HOST_WINDOWS
+    return "gtc 0.1.0-dev (windows-x64, PE/COFF, embedded-tcc)";
+#else
+    return "gtc 0.1.0-dev (linux-x64, ELF64, embedded-tcc)";
+#endif
+}
+
+void gt_platform_print_help(FILE *out) {
+#if GT_HOST_WINDOWS
+    fputs(
+        "gtc - GTLang V2 编译器（Windows x64 宿主）\n"
+        "\n"
+        "用法: gtc.exe <命令> [选项]\n"
+        "\n"
+        "命令:\n"
+        "  build <src.gt> -o <app.exe>   编译并链接为 PE32+ 可执行文件\n"
+        "                                默认目标 x86_64-win64，导入表仅含 kernel32.dll\n"
+        "  cc <file.c> -o <out.exe>      用内嵌改版 TCC 编译 C 源码（调试/互操作）\n"
+        "  targets                       列出全部目标（含 32 位 Win32/ELF32）\n"
+        "  doctor                        环境自检（工具链、目标、内嵌 TCC）\n"
+        "  inspect <app.exe>             查看 PE 节表/符号/导入/栈映射\n"
+        "  help | --help                 显示本帮助\n"
+        "  --version | -V                显示版本\n"
+        "\n"
+        "Windows 说明:\n"
+        "  * 产物为 PE32+，入口 mainCRTStartup 由内嵌运行时提供\n"
+        "  * 不需要 link.exe / MSVC 库 / MinGW 运行时\n"
+        "  * 需要链接的系统库仅 kernel32.dll（自带链接器生成导入表）\n"
+        "  * 环境变量 GT_HOME 默认 %%ProgramData%%\\gtc\n"
+        "\n"
+        "示例:\n"
+        "  gtc.exe build hello.gt -o hello.exe\n"
+        "  gtc.exe doctor\n",
+        out);
+#else
+    fputs(
+        "gtc - GTLang V2 编译器（Linux x64 宿主）\n"
+        "\n"
+        "用法: gtc <命令> [选项]\n"
+        "\n"
+        "命令:\n"
+        "  build <src.gt> -o <app>       编译并链接为静态 ELF64（无 libc）\n"
+        "                                默认目标 x86_64-linux，入口 _start，直连 syscall\n"
+        "  cc <file.c> -o <out>          用内嵌改版 TCC 编译 C 源码（调试/互操作）\n"
+        "  targets                       列出全部目标（含 32 位 Win32/ELF32）\n"
+        "  doctor                        环境自检（工具链、目标、内嵌 TCC）\n"
+        "  inspect <app>                 查看 ELF 节表/符号/重定位/栈映射\n"
+        "  help | --help                 显示本帮助\n"
+        "  --version | -V                显示版本\n"
+        "\n"
+        "Linux 说明:\n"
+        "  * 产物为静态 ELF64，不链接 libc / ld-linux，无 PT_INTERP\n"
+        "  * 文件 IO、内存映射、线程全部走系统调用（syscall 指令）\n"
+        "  * 自检: ldd ./<产物> 应显示 not a dynamic executable\n"
+        "  * 环境变量 GT_HOME 默认 /usr/local/share/gtc\n"
+        "\n"
+        "示例:\n"
+        "  gtc build hello.gt -o hello && ./hello\n"
+        "  gtc doctor\n",
+        out);
+#endif
+}
+
+void gt_platform_print_targets(FILE *out) {
+    const char *host = g_platform.host_target;
+    fprintf(out, "%-16s %-5s %-8s %-8s %-10s %s\n", "target", "bits", "os", "object", "abi", "status");
+    fprintf(out, "%-16s %-5s %-8s %-8s %-10s %s\n", "----------------", "-----", "--------", "--------", "----------", "------");
+
+    struct {
+        const char *id;
+        const char *bits;
+        const char *os;
+        const char *obj;
+        const char *abi;
+    } rows[] = {
+        {"x86_64-win64", "64", "windows", "COFF64", "Win64"},
+        {"x86_64-linux", "64", "linux", "ELF64", "SysV64"},
+        {"x86_64-none", "64", "bare", "ELF64/bin", "custom"},
+        {"i686-win32", "32", "windows", "COFF32", "cdecl/stdcall"},
+        {"i686-linux", "32", "linux", "ELF32", "SysV-i386"},
+        {"i686-none", "32", "bare", "ELF32/bin", "custom"},
+    };
+    size_t i;
+    for (i = 0; i < GT_ARRAY_LEN(rows); i++) {        fprintf(out, "%-16s %-5s %-8s %-8s %-10s %s\n", rows[i].id, rows[i].bits, rows[i].os, rows[i].obj,
+                rows[i].abi, strcmp(rows[i].id, host) == 0 ? "native" : "available");
+    }
+    fputc('\n', out);
+    fprintf(out, "host target: %s\n", host);
+}
+
+void gt_platform_print_doctor(FILE *out) {
+    fprintf(out, "gtc doctor\n");
+    fprintf(out, "  version       : %s\n", gt_platform_version_line());
+    fprintf(out, "  host os       : %s\n", g_platform.os_name);
+    fprintf(out, "  host target   : %s\n", g_platform.host_target);
+    fprintf(out, "  object format : %s\n", g_platform.obj_format);
+#if GT_HOST_WINDOWS
+    fprintf(out, "  link model    : built-in PE linker (imports: kernel32.dll only)\n");
+    fprintf(out, "  external ld   : not required\n");
+    fprintf(out, "  crt/libc      : not required (runtime embedded)\n");
+#else
+    fprintf(out, "  link model    : built-in static ELF linker (no PT_INTERP)\n");
+    fprintf(out, "  external ld   : not required\n");
+    fprintf(out, "  libc          : not required (raw syscalls)\n");
+#endif
+    fprintf(out, "  embedded tcc  : %s\n", gt_cc_available() ? gt_cc_version() : "unavailable (build without libtcc)");
+    fprintf(out, "  backend       : self-made x64 encoder (x86 32-bit mode: planned)\n");
+    fprintf(out, "  free-standing : supported targets: x86_64-none, i686-none (planned)\n");
+}
