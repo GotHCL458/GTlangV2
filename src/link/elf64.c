@@ -60,7 +60,7 @@ int gt_elf_link(const GtObject *o, const char *path, const char *entry, char *er
         start_off = (uint32_t)tb->len; /* _start 追加在段尾，入口指向这里 */
         gt_x64_call_rel32(tb, 0);
         call_disp_off = (uint32_t)tb->len - 4;
-        gt_x64_mov_rr(tb, GT_X64_MODE_32, GT_RAX, GT_RDI);
+        gt_x64_mov_rr(tb, GT_X64_MODE_32, GT_RDI, GT_RAX); /* mov edi, eax（main 返回值 → exit 参数） */
         gt_x64_mov_ri(tb, GT_X64_MODE_32, GT_RAX, 60);
         gt_x64_syscall(tb);
         gt_buf_u8(tb, 0x0F);
