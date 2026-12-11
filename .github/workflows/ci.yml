@@ -44,6 +44,8 @@ jobs:
           printf 'int gt_add(int a,int b){return a+b;}\n' > /tmp/gtadd.c
           ./build/gtc cc -c /tmp/gtadd.c -o /tmp/gtadd.o
           file /tmp/gtadd.o
+          readelf -r /tmp/gtadd.o | head -20 || true
+          readelf -s /tmp/gtadd.o | head -20 || true
           ./build/gtc demo cinterop --c-object=/tmp/gtadd.o --target=x86_64-linux -o /tmp/ci-linux
           set +e
           /tmp/ci-linux
@@ -95,6 +97,7 @@ jobs:
         run: |
           printf 'int gt_add(int a,int b){return a+b;}\n' > gtadd.c
           ./build/gtc.exe cc -c gtadd.c -o gtadd.obj
+          od -An -tx1 -N16 gtadd.obj
           ./build/gtc.exe demo cinterop --c-object=gtadd.obj --target=x86_64-win64 -o ci.exe
           set +e
           ./ci.exe
