@@ -2,6 +2,7 @@
 #include "gt_common.h"
 #include "gt_diag.h"
 #include "gt_ir.h"
+#include "gt_obj.h"
 #include "gt_platform.h"
 #include "gt_x64.h"
 
@@ -118,6 +119,32 @@ static int cmd_inspect(int argc, char **argv) {
     return 2;
 }
 
+static int cmd_demo(int argc, char **argv) {
+    const char *which = NULL;
+    const char *out = "hello.exe";
+    char err[512];
+    int i;
+
+    for (i = 0; i < argc; i++) {
+        if (strcmp(argv[i], "-o") == 0 && i + 1 < argc) {
+            out = argv[++i];
+        } else if (!which) {
+            which = argv[i];
+        }
+    }
+    if (!which || strcmp(which, "hello") != 0) {
+        gt_diag(GT_DIAG_ERROR, "demo: 用法: gtc demo hello [-o hello.exe]");
+        return 2;
+    }
+    err[0] = '\0';
+    if (gt_demo_hello_pe(out, err, sizeof(err)) != 0) {
+        gt_diag(GT_DIAG_ERROR, "demo: 生成失败\n%s", err[0] ? err : "(no diagnostics)");
+        return 1;
+    }
+    printf("gtc: %s 已生成（PE32+ / x86-64，导入 kernel32.dll，入口 mainCRTStartup）\n", out);
+    return 0;
+}
+
 int main(int argc, char **argv) {
     const char *cmd;
     if (argc < 2) {
@@ -138,6 +165,7 @@ int main(int argc, char **argv) {
     if (strcmp(cmd, "cc") == 0) return cmd_cc(argc - 2, argv + 2);
     if (strcmp(cmd, "build") == 0) return cmd_build(argc - 2, argv + 2);
     if (strcmp(cmd, "inspect") == 0) return cmd_inspect(argc - 2, argv + 2);
+    if (strcmp(cmd, "demo") == 0) return cmd_demo(argc - 2, argv + 2);
 
     gt_diag(GT_DIAG_ERROR, "未知命令: %s", cmd);
     gt_platform_print_help(stderr);

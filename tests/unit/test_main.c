@@ -1,6 +1,7 @@
 #include "gt_cc.h"
 #include "gt_common.h"
 #include "gt_ir.h"
+#include "gt_obj.h"
 #include "gt_platform.h"
 #include "gt_x64.h"
 
@@ -492,6 +493,34 @@ static void test_embedded_cc(void) {
     remove(obj);
 }
 
+static void test_pe_build(void) {
+    const char *p = "gt_hello_pe_test.exe";
+    char err[512];
+    FILE *f;
+    uint8_t h[0x100];
+    size_t n = 0;
+    uint32_t e_lfanew = 0;
+
+    err[0] = '\0';
+    if (gt_demo_hello_pe(p, err, sizeof(err)) != 0) {
+        printf("pe build failed: %s\n", err);
+        CHECK(0);
+        return;
+    }
+    f = fopen(p, "rb");
+    CHECK(f != NULL);
+    if (!f) return;
+    n = fread(h, 1, sizeof(h), f);
+    fclose(f);
+    CHECK(n >= 0x90);
+    CHECK(h[0] == 'M' && h[1] == 'Z');
+    e_lfanew = (uint32_t)h[0x3C] | ((uint32_t)h[0x3D] << 8) | ((uint32_t)h[0x3E] << 16) | ((uint32_t)h[0x3F] << 24);
+    CHECK(e_lfanew == 0x80);
+    CHECK(h[0x80] == 'P' && h[0x81] == 'E');
+    CHECK(h[0x98] == 0x0B && h[0x99] == 0x02); /* PE32+ magic */
+    remove(p);
+}
+
 int main(void) {
     test_encode_roundtrip();
     test_ir_verify();
@@ -499,6 +528,7 @@ int main(void) {
     test_stubs();
     test_platform();
     test_embedded_cc();
+    test_pe_build();
     printf("\nunit tests: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail == 0 ? 0 : 1;
 }

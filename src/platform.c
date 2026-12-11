@@ -39,6 +39,7 @@ void gt_platform_print_help(FILE *out) {
         "命令:\n"
         "  build <src.gt> -o <app.exe>   编译并链接为 PE32+ 可执行文件\n"
         "                                默认目标 x86_64-win64，导入表仅含 kernel32.dll\n"
+        "  demo hello [-o hello.exe]     生成 Win64 冒烟程序（验证编码器/COFF/PE 链接器/导入表）\n"
         "  cc <file.c> -o <out.exe>      用内嵌改版 TCC 编译 C 源码（调试/互操作）\n"
         "  targets                       列出全部目标（含 32 位 Win32/ELF32）\n"
         "  doctor                        环境自检（工具链、目标、内嵌 TCC）\n"
@@ -65,6 +66,7 @@ void gt_platform_print_help(FILE *out) {
         "命令:\n"
         "  build <src.gt> -o <app>       编译并链接为静态 ELF64（无 libc）\n"
         "                                默认目标 x86_64-linux，入口 _start，直连 syscall\n"
+        "  demo hello [-o hello.exe]     生成 Win64 PE 冒烟程序（验证编码器/COFF/PE 链接器）\n"
         "  cc <file.c> -o <out>          用内嵌改版 TCC 编译 C 源码（调试/互操作）\n"
         "  targets                       列出全部目标（含 32 位 Win32/ELF32）\n"
         "  doctor                        环境自检（工具链、目标、内嵌 TCC）\n"
@@ -129,5 +131,6 @@ void gt_platform_print_doctor(FILE *out) {
 #endif
     fprintf(out, "  embedded tcc  : %s\n", gt_cc_available() ? gt_cc_version() : "unavailable (build without libtcc)");
     fprintf(out, "  backend       : self-made x64 encoder (x86 32-bit mode: planned)\n");
+    fprintf(out, "  codegen       : B2（编码器 + COFF 写出 + 自带 PE 链接器 + 导入表）\n");
     fprintf(out, "  free-standing : supported targets: x86_64-none, i686-none (planned)\n");
 }

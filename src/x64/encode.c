@@ -114,6 +114,27 @@ void gt_x64_mov_m_r(GtBuf *b, GtX64Mode m, const GtMem *mem, int src, int size) 
     emit_mem(b, m, src, mem);
 }
 
+void gt_x64_mov_m_imm32(GtBuf *b, GtX64Mode m, const GtMem *mem, int32_t imm, int size) {
+    bool w = (size == 8) && (m == GT_X64_MODE_64);
+    if (size == 2) gt_buf_u8(b, 0x66);
+    emit_rex(b, m, w, false, mem_rex_x(mem), mem_rex_b(mem));
+    gt_buf_u8(b, 0xC7);
+    emit_mem(b, m, 0, mem);
+    gt_buf_u32(b, (uint32_t)imm);
+}
+
+void gt_x64_call_mem(GtBuf *b, GtX64Mode m, const GtMem *mem) {
+    emit_rex(b, m, false, false, mem_rex_x(mem), mem_rex_b(mem));
+    gt_buf_u8(b, 0xFF);
+    emit_mem(b, m, 2, mem);
+}
+
+void gt_x64_jmp_mem(GtBuf *b, GtX64Mode m, const GtMem *mem) {
+    emit_rex(b, m, false, false, mem_rex_x(mem), mem_rex_b(mem));
+    gt_buf_u8(b, 0xFF);
+    emit_mem(b, m, 4, mem);
+}
+
 static uint8_t alu_rm_r_opcode(GtAluOp op) {
     switch (op) {
     case GT_ALU_ADD: return 0x01;

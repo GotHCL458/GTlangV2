@@ -1,0 +1,68 @@
+#ifndef GT_OBJ_H
+#define GT_OBJ_H
+
+#include "gt_common.h"
+
+#define GT_MAX_SECTIONS 8
+
+typedef enum GtSecFlags {
+    GT_SEC_TEXT = 1u << 0,   /* 可执行 */
+    GT_SEC_DATA = 1u << 1,   /* 可写 */
+    GT_SEC_RDONLY = 1u << 2  /* 只读数据 */
+} GtSecFlags;
+
+typedef enum GtSymKind { GT_SYM_LOCAL = 0, GT_SYM_GLOBAL = 1, GT_SYM_IMPORT = 2 } GtSymKind;
+
+typedef enum GtRelocKind { GT_RELOC_REL32 = 0, GT_RELOC_ABS64 = 1 } GtRelocKind;
+
+typedef struct GtSection {
+    char name[16];
+    uint32_t flags;
+    uint32_t align;
+    GtBuf *buf;
+} GtSection;
+
+typedef struct GtSymbol {
+    char name[128];
+    GtSymKind kind;
+    uint32_t section;
+    uint32_t offset;
+    char dll[64]; /* 仅 IMPORT：如 "kernel32.dll" */
+} GtSymbol;
+
+typedef struct GtReloc {
+    uint32_t section;
+    uint32_t offset;
+    GtRelocKind kind;
+    char sym[128];
+    int32_t addend;
+} GtReloc;
+
+typedef struct GtObject {
+    GtSection sections[GT_MAX_SECTIONS];
+    uint32_t nsections;
+    GtSymbol *syms;
+    uint32_t nsyms;
+    uint32_t syms_cap;
+    GtReloc *relocs;
+    uint32_t nrelocs;
+    uint32_t relocs_cap;
+} GtObject;
+
+GtObject *gt_obj_new(void);
+void gt_obj_free(GtObject *o);
+
+uint32_t gt_obj_add_section(GtObject *o, const char *name, uint32_t flags, uint32_t align);
+uint32_t gt_obj_reserve(GtObject *o, uint32_t sec, uint32_t size);
+void gt_obj_write_bytes(GtObject *o, uint32_t sec, uint32_t off, const void *data, uint32_t size);
+uint32_t gt_obj_add_symbol(GtObject *o, const char *name, GtSymKind kind, uint32_t sec, uint32_t off, const char *dll);
+uint32_t gt_obj_add_reloc(GtObject *o, uint32_t sec, uint32_t off, GtRelocKind kind, const char *sym, int32_t addend);
+const GtSymbol *gt_obj_find_symbol(const GtObject *o, const char *name);
+
+int gt_obj_write_coff(const GtObject *o, const char *path, char *err, size_t errcap);
+int gt_pe_link(const GtObject *o, const char *path, const char *entry, char *err, size_t errcap);
+
+/* B2 冒烟：用编码器生成 Windows x64 hello 程序并链接成 PE32+ */
+int gt_demo_hello_pe(const char *out_path, char *err, size_t errcap);
+
+#endif /* GT_OBJ_H */

@@ -12,6 +12,7 @@ $srcs = @(
     'src/common.c', 'src/diag.c', 'src/platform.c',
     'src/ir/lir.c', 'src/ir/verify.c', 'src/ir/dump.c',
     'src/x64/encode.c', 'src/x64/disasm.c', 'src/x64/stubs.c',
+    'src/obj/obj.c', 'src/obj/coff.c', 'src/link/pe.c', 'src/demo/hello_pe.c',
     'src/cc/tcc_bridge.c'
 ) | ForEach-Object { Join-Path $root $_ }
 
