@@ -27,6 +27,9 @@ GtObject *gt_codegen_build(const GtFunc *const *funcs, uint32_t nfuncs, const Gt
 /* B2/B3 冒烟：LIR（40+2 → __gt_exit(42)）经 isel/regalloc 链接为 PE 或 ELF */
 int gt_demo_isel(const char *target_id, const char *out_path, char *err, size_t errcap);
 
+/* 互操作冒烟：LIR 调用内嵌 TCC 编译出的 C 函数 gt_add(40,2) → __gt_exit(42) */
+int gt_demo_cinterop(const char *target_id, const char *c_object, const char *out_path, char *err, size_t errcap);
+
 /* 内建最小运行时：追加 __gt_exit（Win64 走 ExitProcess 导入；SysV 走 exit 系统调用） */
 void gt_rt_add_exit(GtObject *obj, const GtAbi *abi);
 

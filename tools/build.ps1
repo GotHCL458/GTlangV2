@@ -13,8 +13,8 @@ $srcs = @(
     'src/ir/lir.c', 'src/ir/verify.c', 'src/ir/dump.c',
     'src/x64/encode.c', 'src/x64/disasm.c', 'src/x64/stubs.c', 'src/x64/regalloc.c', 'src/x64/isel.c',
     'src/x64/abi.c',
-    'src/obj/obj.c', 'src/obj/coff.c', 'src/obj/elf.c', 'src/link/pe.c', 'src/link/elf64.c',
-    'src/runtime/minirt.c', 'src/demo/hello_pe.c', 'src/demo/isel_pe.c',
+    'src/obj/obj.c', 'src/obj/coff.c', 'src/obj/elf.c', 'src/obj/read.c', 'src/link/pe.c', 'src/link/elf64.c',
+    'src/runtime/minirt.c', 'src/demo/hello_pe.c', 'src/demo/isel_pe.c', 'src/demo/cinterop.c',
     'src/cc/tcc_bridge.c'
 ) | ForEach-Object { Join-Path $root $_ }
 

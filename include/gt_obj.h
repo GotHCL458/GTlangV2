@@ -61,6 +61,12 @@ const GtSymbol *gt_obj_find_symbol(const GtObject *o, const char *name);
 
 int gt_obj_write_coff(const GtObject *o, const char *path, char *err, size_t errcap);
 int gt_obj_write_elf(const GtObject *o, const char *path, char *err, size_t errcap);
+
+/* 读取 COFF/ELF64 目标文件到统一对象模型（按魔数自动识别） */
+GtObject *gt_obj_read(const char *path, char *err, size_t errcap);
+/* 把 src 合并进 dst（同名段追加，符号/重定位自动修正） */
+int gt_obj_merge(GtObject *dst, const GtObject *src, char *err, size_t errcap);
+
 int gt_pe_link(const GtObject *o, const char *path, const char *entry, char *err, size_t errcap);
 int gt_elf_link(const GtObject *o, const char *path, const char *entry, char *err, size_t errcap);
 
