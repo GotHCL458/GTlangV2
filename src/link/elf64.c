@@ -2,6 +2,10 @@
 
 #include "gt_x64.h"
 
+#if !defined(_WIN32)
+#include <sys/stat.h>
+#endif
+
 /* 静态 ELF64 链接器：自有 _start + syscall 直连，不依赖 libc / 系统 ld */
 
 #define ELF_BASE 0x400000u
@@ -224,6 +228,11 @@ int gt_elf_link(const GtObject *o, const char *path, const char *entry, char *er
         if (err && errcap) snprintf(err, errcap, "elf-link: 写入失败 %s\n", path);
         goto done;
     }
+    fclose(f);
+    f = NULL;
+#if !defined(_WIN32)
+    chmod(path, 0755);
+#endif
     rc = 0;
 
 done:
