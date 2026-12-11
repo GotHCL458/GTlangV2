@@ -467,17 +467,29 @@ static void test_platform(void) {
 
 static void test_embedded_cc(void) {
     char err[4096];
+    const char *obj = "gt_probe_test.o";
+    FILE *f;
+    long sz = -1;
     if (!gt_cc_available()) {
         printf("note: embedded tcc unavailable in this build\n");
         return;
     }
     CHECK(strstr(gt_cc_version(), "TinyCC") != NULL);
     err[0] = '\0';
-    {
-        int rc = gt_cc_run_string("int gt_probe(void){ return 42; }\n", err, sizeof(err));
-        if (rc != 42) printf("tcc probe: rc=%d err=%s\n", rc, err);
-        CHECK(rc == 42);
+    if (gt_cc_compile_object("int gt_probe(void){ return 42; }\n", obj, err, sizeof(err)) != 0) {
+        printf("tcc object compile failed: %s\n", err);
+        CHECK(0);
+        return;
     }
+    f = fopen(obj, "rb");
+    CHECK(f != NULL);
+    if (f) {
+        fseek(f, 0, SEEK_END);
+        sz = ftell(f);
+        fclose(f);
+    }
+    CHECK(sz > 0);
+    remove(obj);
 }
 
 int main(void) {

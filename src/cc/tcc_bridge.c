@@ -40,7 +40,7 @@ const char *gt_cc_version(void) {
 #endif
 }
 
-int gt_cc_compile(const char *c_source, const char *out_path, char *errbuf, size_t errcap) {
+static int gt_cc_emit(const char *c_source, const char *out_path, int out_type, char *errbuf, size_t errcap) {
     TCCState *s;
     if (!c_source || !out_path) return -1;
     if (errbuf && errcap) errbuf[0] = '\0';
@@ -51,17 +51,26 @@ int gt_cc_compile(const char *c_source, const char *out_path, char *errbuf, size
     }
     tcc_set_error_func(s, errbuf, gt_cc_error_cb);
     gt_cc_setup_libpath(s);
-    tcc_set_output_type(s, TCC_OUTPUT_EXE);
+    tcc_set_output_type(s, out_type);
     if (tcc_compile_string(s, c_source) != 0) {
         tcc_delete(s);
         return -1;
     }
     if (tcc_output_file(s, out_path) != 0) {
+        if (errbuf && errcap) snprintf(errbuf, errcap, "tcc_output_file failed\n");
         tcc_delete(s);
         return -1;
     }
     tcc_delete(s);
     return 0;
+}
+
+int gt_cc_compile(const char *c_source, const char *out_path, char *errbuf, size_t errcap) {
+    return gt_cc_emit(c_source, out_path, TCC_OUTPUT_EXE, errbuf, errcap);
+}
+
+int gt_cc_compile_object(const char *c_source, const char *out_path, char *errbuf, size_t errcap) {
+    return gt_cc_emit(c_source, out_path, TCC_OUTPUT_OBJ, errbuf, errcap);
 }
 
 int gt_cc_run_string(const char *c_source, char *errbuf, size_t errcap) {
@@ -110,6 +119,13 @@ const char *gt_cc_version(void) {
 }
 
 int gt_cc_compile(const char *c_source, const char *out_path, char *errbuf, size_t errcap) {
+    GT_UNUSED(c_source);
+    GT_UNUSED(out_path);
+    if (errbuf && errcap) snprintf(errbuf, errcap, "this build has no embedded libtcc\n");
+    return -1;
+}
+
+int gt_cc_compile_object(const char *c_source, const char *out_path, char *errbuf, size_t errcap) {
     GT_UNUSED(c_source);
     GT_UNUSED(out_path);
     if (errbuf && errcap) snprintf(errbuf, errcap, "this build has no embedded libtcc\n");

@@ -52,6 +52,7 @@ static int cmd_doctor(void) {
 static int cmd_cc(int argc, char **argv) {
     const char *in = NULL;
     const char *out = NULL;
+    bool obj_only = false;
     char outbuf[512];
     char err[4096];
     char *src = NULL;
@@ -60,12 +61,14 @@ static int cmd_cc(int argc, char **argv) {
     for (i = 0; i < argc; i++) {
         if (strcmp(argv[i], "-o") == 0 && i + 1 < argc) {
             out = argv[++i];
+        } else if (strcmp(argv[i], "-c") == 0) {
+            obj_only = true;
         } else if (!in) {
             in = argv[i];
         }
     }
     if (!in) {
-        gt_diag(GT_DIAG_ERROR, "cc: 缺少输入文件。用法: gtc cc <file.c> [-o <out>]");
+        gt_diag(GT_DIAG_ERROR, "cc: 缺少输入文件。用法: gtc cc [-c] <file.c> [-o <out>]");
         return 2;
     }
     if (!gt_cc_available()) {
@@ -81,16 +84,20 @@ static int cmd_cc(int argc, char **argv) {
         if (n >= sizeof(outbuf) - 8) n = sizeof(outbuf) - 8;
         memcpy(outbuf, in, n);
         outbuf[n] = '\0';
-        strncat(outbuf, pf->exe_suffix, sizeof(outbuf) - strlen(outbuf) - 1);
+        strncat(outbuf, obj_only ? ".o" : pf->exe_suffix, sizeof(outbuf) - strlen(outbuf) - 1);
     }
     if (read_file(in, &src) != 0) {
         gt_diag(GT_DIAG_ERROR, "cc: 无法读取 %s", in);
         return 1;
     }
-    if (gt_cc_compile(src, outbuf, err, sizeof(err)) != 0) {
-        gt_diag(GT_DIAG_ERROR, "cc: 编译失败\n%s", err[0] ? err : "(no diagnostics)");
-        free(src);
-        return 1;
+    {
+        int rc = obj_only ? gt_cc_compile_object(src, outbuf, err, sizeof(err))
+                          : gt_cc_compile(src, outbuf, err, sizeof(err));
+        if (rc != 0) {
+            gt_diag(GT_DIAG_ERROR, "cc: 编译失败\n%s", err[0] ? err : "(no diagnostics)");
+            free(src);
+            return 1;
+        }
     }
     free(src);
     printf("gtc: cc 成功 -> %s\n", outbuf);
