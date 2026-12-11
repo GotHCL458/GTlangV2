@@ -9,7 +9,7 @@ JOBS="$( (command -v nproc >/dev/null && nproc) || echo 2 )"
 build_unix() {
   cd "$TCC_SRC"
   if [[ ! -f config.h ]]; then
-    ./configure --enable-static --disable-shared --prefix="$TCC_SRC/dist" --cc=gcc
+    sh ./configure --enable-static --disable-shared --prefix="$TCC_SRC/dist" --cc=gcc
   fi
   make -j"$JOBS" libtcc.a
   make install >/dev/null 2>&1 || true
@@ -21,7 +21,10 @@ build_unix() {
 
 build_win() {
   cd "$TCC_SRC"
-  # MinGW + GNU make：只构建静态库（不需要 tcc.exe）
+  # MinGW + Git-Bash：先跑 configure 生成 config.mak，再只构建静态库
+  if [[ ! -f config.mak ]]; then
+    sh ./configure --enable-static --disable-shared --prefix="$TCC_SRC/dist" --cc=gcc
+  fi
   make -f Makefile libtcc.a CC=gcc AR=ar CONFIG_WIN32=yes
   echo "[tcc] libtcc.a: $TCC_SRC/libtcc.a"
 }
