@@ -473,7 +473,11 @@ static void test_embedded_cc(void) {
     }
     CHECK(strstr(gt_cc_version(), "TinyCC") != NULL);
     err[0] = '\0';
-    CHECK(gt_cc_run_string("int gt_probe(void){ return 42; }\n", err, sizeof(err)) == 42);
+    {
+        int rc = gt_cc_run_string("int gt_probe(void){ return 42; }\n", err, sizeof(err));
+        if (rc != 42) printf("tcc probe: rc=%d err=%s\n", rc, err);
+        CHECK(rc == 42);
+    }
 }
 
 int main(void) {
