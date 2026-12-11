@@ -1,23 +1,33 @@
 #ifndef GT_CODEGEN_H
 #define GT_CODEGEN_H
 
+#include "gt_abi.h"
 #include "gt_ir.h"
 #include "gt_obj.h"
 
-/* 寄存器分配结果：B2 采用"全部溢出到栈槽"的正确性版本 */
+/* 寄存器分配结果：线性扫描（按函数内活跃区间），未分配到的虚拟寄存器落栈槽 */
 typedef struct GtRegPlan {
-    uint32_t nslots;       /* 虚拟寄存器槽数量 */
-    uint32_t shadow_space; /* Win64 影子空间（32）；SysV 为 0 */
-    uint32_t frame_size;   /* 16B 对齐后的栈帧大小（不含 push rbp） */
+    uint32_t nvregs;
+    uint32_t nspill;
+    uint32_t nsaves;
+    uint32_t frame_size; /* 16B 对齐（不含 push rbp） */
+    int32_t *vreg_reg;   /* nvregs 项：物理寄存器编号，-1 表示溢出 */
+    int32_t *vreg_slot;  /* nvregs 项：溢出槽偏移（相对 rbp），-1 表示无槽 */
+    int32_t save_reg[8];
+    int32_t save_off[8];
 } GtRegPlan;
 
-void gt_regalloc_plan(const GtFunc *f, GtRegPlan *plan);
-int32_t gt_regalloc_slot_off(const GtRegPlan *plan, int32_t vreg);
+void gt_regalloc_plan(const GtFunc *f, const GtAbi *abi, GtRegPlan *plan);
+void gt_regalloc_free(GtRegPlan *plan);
+int32_t gt_regalloc_vreg_off(const GtRegPlan *plan, int32_t vreg);
 
-/* 把若干 LIR 函数编译进一个对象文件的 .text，返回对象（失败返回 NULL） */
-GtObject *gt_codegen_build(const GtFunc *const *funcs, uint32_t nfuncs, char *err, size_t errcap);
+/* 把若干 LIR 函数编译进对象文件的 .text（按目标 ABI） */
+GtObject *gt_codegen_build(const GtFunc *const *funcs, uint32_t nfuncs, const GtAbi *abi, char *err, size_t errcap);
 
-/* B2 冒烟：LIR 程序（40+2 → ExitProcess(42)）经 isel/regalloc + PE 链接 */
-int gt_demo_isel_pe(const char *out_path, char *err, size_t errcap);
+/* B2/B3 冒烟：LIR（40+2 → __gt_exit(42)）经 isel/regalloc 链接为 PE 或 ELF */
+int gt_demo_isel(const char *target_id, const char *out_path, char *err, size_t errcap);
+
+/* 内建最小运行时：追加 __gt_exit（Win64 走 ExitProcess 导入；SysV 走 exit 系统调用） */
+void gt_rt_add_exit(GtObject *obj, const GtAbi *abi);
 
 #endif /* GT_CODEGEN_H */

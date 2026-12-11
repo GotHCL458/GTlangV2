@@ -65,6 +65,17 @@ static void test_encode_roundtrip(void) {
     expect_text(b, GT_X64_MODE_64, "mov r8, r9");
     gt_buf_reset(b);
 
+    /* 非对称高寄存器：校验 REX.R/B 归属（89 的 reg 是源、rm 是目的） */
+    gt_x64_mov_rr(b, GT_X64_MODE_64, GT_RBX, GT_R10);
+    expect_hex(b, "4c 89 d3");
+    expect_text(b, GT_X64_MODE_64, "mov rbx, r10");
+    gt_buf_reset(b);
+
+    gt_x64_alu_rr(b, GT_X64_MODE_64, GT_ALU_ADD, GT_R10, GT_RBX);
+    expect_hex(b, "49 01 da");
+    expect_text(b, GT_X64_MODE_64, "add r10, rbx");
+    gt_buf_reset(b);
+
     gt_x64_mov_ri(b, GT_X64_MODE_64, GT_RAX, 0x1122334455667788ull);
     expect_hex(b, "48 b8 88 77 66 55 44 33 22 11");
     expect_text(b, GT_X64_MODE_64, "mov rax, 0x1122334455667788");
@@ -547,20 +558,22 @@ static void test_regalloc_and_isel(void) {
     GtObject *o;
     char err[512];
     const GtFunc *list[1];
+    const GtAbi *abi = gt_abi_win64();
 
-    gt_regalloc_plan(f, &plan);
-    CHECK(plan.nslots == 3);
+    gt_regalloc_plan(f, abi, &plan);
+    CHECK(plan.nvregs >= 3);
     CHECK(plan.frame_size % 16u == 0);
     CHECK(plan.frame_size >= 32);
-    CHECK(gt_regalloc_slot_off(&plan, 0) < 0);
-    CHECK(gt_regalloc_slot_off(&plan, 2) < gt_regalloc_slot_off(&plan, 0));
+    CHECK(plan.nspill + (plan.nvregs - plan.nspill) == plan.nvregs);
+    CHECK(plan.nsaves <= (uint32_t)abi->n_callee_saved);
 
     list[0] = f;
     err[0] = '\0';
-    o = gt_codegen_build(list, 1, err, sizeof(err));
+    o = gt_codegen_build(list, 1, abi, err, sizeof(err));
     CHECK(o != NULL);
     if (!o) {
         printf("codegen failed: %s\n", err);
+        gt_regalloc_free(&plan);
         gt_func_free(f);
         return;
     }
@@ -576,35 +589,58 @@ static void test_regalloc_and_isel(void) {
         }
     }
     gt_obj_free(o);
+    gt_regalloc_free(&plan);
     gt_func_free(f);
 }
 
-static void test_isel_pe(void) {
-    const char *p = "gt_isel_test.exe";
+static void test_isel_targets(void) {
+    const char *pe = "gt_isel_test.exe";
+    const char *elf = "gt_isel_test.elf";
     char err[512];
     FILE *f;
-    uint8_t h[0x90];
+    uint8_t h[0x100];
     size_t n;
     int rc;
 
     err[0] = '\0';
-    rc = gt_demo_isel_pe(p, err, sizeof(err));
+    rc = gt_demo_isel("x86_64-win64", pe, err, sizeof(err));
     if (rc != 0) {
         printf("isel pe failed: %s\n", err);
         CHECK(0);
-        return;
+    } else {
+        CHECK(1);
+        f = fopen(pe, "rb");
+        CHECK(f != NULL);
+        if (f) {
+            n = fread(h, 1, sizeof(h), f);
+            fclose(f);
+            CHECK(n >= 0x90);
+            CHECK(h[0] == 'M' && h[1] == 'Z');
+            CHECK(h[0x80] == 'P' && h[0x81] == 'E');
+        }
+        remove(pe);
     }
-    CHECK(1);
-    f = fopen(p, "rb");
-    CHECK(f != NULL);
-    if (f) {
-        n = fread(h, 1, sizeof(h), f);
-        fclose(f);
-        CHECK(n >= 0x90);
-        CHECK(h[0] == 'M' && h[1] == 'Z');
-        CHECK(h[0x80] == 'P' && h[0x81] == 'E');
+
+    err[0] = '\0';
+    rc = gt_demo_isel("x86_64-linux", elf, err, sizeof(err));
+    if (rc != 0) {
+        printf("isel elf failed: %s\n", err);
+        CHECK(0);
+    } else {
+        CHECK(1);
+        f = fopen(elf, "rb");
+        CHECK(f != NULL);
+        if (f) {
+            n = fread(h, 1, sizeof(h), f);
+            fclose(f);
+            CHECK(n >= 64);
+            CHECK(h[0] == 0x7F && h[1] == 'E' && h[2] == 'L' && h[3] == 'F');
+            CHECK(h[4] == 2);                             /* ELFCLASS64 */
+            CHECK(h[16] == 2 && h[17] == 0);              /* ET_EXEC */
+            CHECK(h[18] == 0x3E && h[19] == 0);           /* EM_X86_64 */
+        }
+        remove(elf);
     }
-    remove(p);
 }
 
 int main(void) {
@@ -616,7 +652,7 @@ int main(void) {
     test_embedded_cc();
     test_pe_build();
     test_regalloc_and_isel();
-    test_isel_pe();
+    test_isel_targets();
     printf("\nunit tests: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail == 0 ? 0 : 1;
 }

@@ -82,7 +82,8 @@ static void emit_mem(GtBuf *b, GtX64Mode m, int reg_field, const GtMem *mem) {
 }
 
 void gt_x64_mov_rr(GtBuf *b, GtX64Mode m, int dst, int src) {
-    emit_rex(b, m, m == GT_X64_MODE_64, dst >= 8, false, src >= 8);
+    /* 89 /r = MOV r/m, r：reg 字段是源，r/m 是目的 */
+    emit_rex(b, m, m == GT_X64_MODE_64, src >= 8, false, dst >= 8);
     gt_buf_u8(b, 0x89);
     gt_buf_u8(b, modrm_reg(src, dst));
 }
@@ -160,7 +161,8 @@ static uint8_t alu_digit(GtAluOp op) {
 }
 
 void gt_x64_alu_rr(GtBuf *b, GtX64Mode m, GtAluOp op, int dst, int src) {
-    emit_rex(b, m, m == GT_X64_MODE_64, dst >= 8, false, src >= 8);
+    /* 01/09/... /r：reg 字段是源，r/m 是目的 */
+    emit_rex(b, m, m == GT_X64_MODE_64, src >= 8, false, dst >= 8);
     gt_buf_u8(b, alu_rm_r_opcode(op));
     gt_buf_u8(b, modrm_reg(src, dst));
 }

@@ -26,13 +26,19 @@ jobs:
           printf 'int gt_cblock_probe(void){ return 42; }\n' > /tmp/t.c
           ./build/gtc cc -c /tmp/t.c -o /tmp/t.o
           file /tmp/t.o
-      - name: PE 冒烟（形态）
+      - name: isel 冒烟（双目标：Linux 原生运行 + PE 形态）
         run: |
-          ./build/gtc demo hello -o /tmp/hello.exe
-          file /tmp/hello.exe
-          file /tmp/hello.exe | grep -q "PE32+"
-          ./build/gtc demo isel -o /tmp/isel.exe
-          file /tmp/isel.exe | grep -q "PE32+"
+          ./build/gtc demo isel --target=x86_64-linux -o /tmp/isel-linux
+          file /tmp/isel-linux
+          file /tmp/isel-linux | grep -q "ELF 64-bit"
+          set +e
+          /tmp/isel-linux
+          rc=$?
+          set -e
+          echo "linux native exit: $rc"
+          test "$rc" -eq 42
+          ./build/gtc demo isel --target=x86_64-win64 -o /tmp/isel-win.exe
+          file /tmp/isel-win.exe | grep -q "PE32+"
       - name: 产物形态
         run: file build/gtc
 
@@ -63,16 +69,15 @@ jobs:
         run: |
           ./build/gtc.exe demo hello -o hello.exe
           ./hello.exe | grep -q "hello, gt world!"
-      - name: isel 冒烟（LIR 40+2 → ExitProcess(42)）
-        shell: bash
-        run: |
-          ./build/gtc.exe demo isel -o isel.exe
+          ./build/gtc.exe demo isel --target=x86_64-win64 -o isel.exe
           set +e
           ./isel.exe
           rc=$?
           set -e
-          echo "isel exit code: $rc"
+          echo "win native exit: $rc"
           test "$rc" -eq 42
+          ./build/gtc.exe demo isel --target=x86_64-linux -o isel.elf
+          file isel.elf | grep -q "ELF 64-bit"
       - name: 产物形态
         shell: bash
         run: file build/gtc.exe

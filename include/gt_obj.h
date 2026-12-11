@@ -60,7 +60,9 @@ uint32_t gt_obj_add_reloc(GtObject *o, uint32_t sec, uint32_t off, GtRelocKind k
 const GtSymbol *gt_obj_find_symbol(const GtObject *o, const char *name);
 
 int gt_obj_write_coff(const GtObject *o, const char *path, char *err, size_t errcap);
+int gt_obj_write_elf(const GtObject *o, const char *path, char *err, size_t errcap);
 int gt_pe_link(const GtObject *o, const char *path, const char *entry, char *err, size_t errcap);
+int gt_elf_link(const GtObject *o, const char *path, const char *entry, char *err, size_t errcap);
 
 /* B2 冒烟：用编码器生成 Windows x64 hello 程序并链接成 PE32+ */
 int gt_demo_hello_pe(const char *out_path, char *err, size_t errcap);

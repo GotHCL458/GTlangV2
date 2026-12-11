@@ -123,18 +123,21 @@ static int cmd_inspect(int argc, char **argv) {
 static int cmd_demo(int argc, char **argv) {
     const char *which = NULL;
     const char *out = "hello.exe";
+    const char *target = NULL;
     char err[512];
     int i;
 
     for (i = 0; i < argc; i++) {
         if (strcmp(argv[i], "-o") == 0 && i + 1 < argc) {
             out = argv[++i];
+        } else if (strncmp(argv[i], "--target=", 9) == 0) {
+            target = argv[i] + 9;
         } else if (!which) {
             which = argv[i];
         }
     }
     if (!which || (strcmp(which, "hello") != 0 && strcmp(which, "isel") != 0)) {
-        gt_diag(GT_DIAG_ERROR, "demo: 用法: gtc demo <hello|isel> [-o out.exe]");
+        gt_diag(GT_DIAG_ERROR, "demo: 用法: gtc demo <hello|isel> [--target=<id>] [-o out]");
         return 2;
     }
     err[0] = '\0';
@@ -145,11 +148,12 @@ static int cmd_demo(int argc, char **argv) {
         }
         printf("gtc: %s 已生成（PE32+ / x86-64，导入 kernel32.dll，入口 mainCRTStartup）\n", out);
     } else {
-        if (gt_demo_isel_pe(out, err, sizeof(err)) != 0) {
+        if (gt_demo_isel(target, out, err, sizeof(err)) != 0) {
             gt_diag(GT_DIAG_ERROR, "demo: 生成失败\n%s", err[0] ? err : "(no diagnostics)");
             return 1;
         }
-        printf("gtc: %s 已生成（LIR → isel/regalloc → PE32+，退出码应为 42）\n", out);
+        printf("gtc: %s 已生成（LIR → isel/regalloc → %s，退出码应为 42）\n", out,
+               (target && strstr(target, "linux")) ? "静态 ELF64" : "PE32+");
     }
     return 0;
 }
