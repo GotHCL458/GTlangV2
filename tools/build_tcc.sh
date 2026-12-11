@@ -31,6 +31,9 @@ EOF
     gcc -DC2STR conftest.c -o c2str.exe
     ./c2str.exe include/tccdefs.h tccdefs_.h
   fi
+  # 运行期 lib 目录（include/tccdefs.h 等）
+  mkdir -p dist/lib/tcc
+  cp -r include dist/lib/tcc/include
   gcc -O2 -I. -DTCC_TARGET_X86_64 -DTCC_TARGET_PE -DONE_SOURCE=1 \
       -c libtcc.c -o libtcc_pe.o
   ar rcs libtcc.a libtcc_pe.o
