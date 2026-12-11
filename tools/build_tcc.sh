@@ -26,7 +26,7 @@ build_win() {
 #define TCC_VERSION "0.9.28"
 #define CONFIG_TCCDIR "C:/gtc/tcc"
 EOF
-  gcc -O2 -I. -Iinclude -DTCC_TARGET_X86_64 -DTCC_TARGET_PE -DONE_SOURCE=1 \
+  gcc -O2 -I. -DTCC_TARGET_X86_64 -DTCC_TARGET_PE -DONE_SOURCE=1 \
       -c libtcc.c -o libtcc_pe.o
   ar rcs libtcc.a libtcc_pe.o
   echo "[tcc] libtcc.a (PE target): $TCC_SRC/libtcc.a"
