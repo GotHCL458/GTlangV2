@@ -8,6 +8,7 @@
 #ifdef GT_HAVE_TCC
 
 #include <libtcc.h>
+#include "config.h" /* 由 vendor/tinycc/configure 生成，提供 TCC_VERSION */
 
 static void gt_cc_error_cb(void *opaque, const char *msg) {
     char *err = (char *)opaque;
@@ -32,7 +33,11 @@ bool gt_cc_available(void) {
 }
 
 const char *gt_cc_version(void) {
+#ifdef TCC_VERSION
     return "TinyCC " TCC_VERSION " (patched, embedded)";
+#else
+    return "TinyCC (patched, embedded)";
+#endif
 }
 
 int gt_cc_compile(const char *c_source, const char *out_path, char *errbuf, size_t errcap) {
@@ -76,7 +81,7 @@ int gt_cc_run_string(const char *c_source, char *errbuf, size_t errcap) {
         tcc_delete(s);
         return -1;
     }
-    if (tcc_relocate(s, TCC_RELOCATE_AUTO) != 0) {
+    if (tcc_relocate(s) != 0) {
         if (errbuf && errcap) snprintf(errbuf, errcap, "tcc_relocate failed\n");
         tcc_delete(s);
         return -1;
