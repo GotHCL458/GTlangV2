@@ -188,6 +188,12 @@ static GtObject *read_elf(const uint8_t *buf, long len, char *err, size_t errcap
         const char *name = (const char *)shstr + name_off;
         uint32_t sflags = 0;
         if (type != 1 && type != 8) continue; /* PROGBITS / NOBITS */
+        /* 跳过不需要的元数据段（无展开/调试支持，避免其专用重定位类型） */
+        if (strncmp(name, ".eh_frame", 9) == 0 || strncmp(name, ".note", 5) == 0 ||
+            strncmp(name, ".comment", 8) == 0 || strncmp(name, ".llvm", 5) == 0 ||
+            strncmp(name, ".debug", 6) == 0 || strncmp(name, ".gcc_except", 11) == 0) {
+            continue;
+        }
         if (flags & 0x4) sflags |= GT_SEC_TEXT;
         else if (flags & 0x1) sflags |= GT_SEC_DATA;
         else sflags |= GT_SEC_RDONLY;

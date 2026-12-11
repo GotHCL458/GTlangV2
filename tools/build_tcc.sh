@@ -21,11 +21,11 @@ build_unix() {
 
 build_win() {
   cd "$TCC_SRC"
-  # MinGW + Git-Bash：先跑 configure 生成 config.mak，再只构建静态库
+  # MinGW + Git-Bash：--config-mingw32 让 configure 生成 WIN32 目标（COFF 输出）
   if [[ ! -f config.mak ]]; then
-    sh ./configure --enable-static --prefix="$TCC_SRC/dist" --cc=gcc
+    sh ./configure --config-mingw32 --enable-static --prefix="$TCC_SRC/dist" --cc=gcc
   fi
-  make -f Makefile libtcc.a CC=gcc AR=ar CONFIG_WIN32=yes
+  make -f Makefile libtcc.a CC=gcc AR=ar
   echo "[tcc] libtcc.a: $TCC_SRC/libtcc.a"
 }
 
