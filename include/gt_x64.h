@@ -88,6 +88,8 @@ void gt_x64_movsx(GtBuf *b, GtX64Mode m, int dst, int src, int src_size);
 void gt_x64_imul_rr(GtBuf *b, GtX64Mode m, int dst, int src);
 void gt_x64_imul_ri(GtBuf *b, GtX64Mode m, int dst, int src, int32_t imm);
 void gt_x64_idiv(GtBuf *b, GtX64Mode m, int reg);
+void gt_x64_neg(GtBuf *b, GtX64Mode m, int reg);
+void gt_x64_not(GtBuf *b, GtX64Mode m, int reg);
 void gt_x64_cqo(GtBuf *b, GtX64Mode m);
 void gt_x64_shift_imm(GtBuf *b, GtX64Mode m, GtShiftOp op, int reg, uint8_t imm);
 void gt_x64_shift_cl(GtBuf *b, GtX64Mode m, GtShiftOp op, int reg);

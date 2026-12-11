@@ -31,6 +31,8 @@ jobs:
           ./build/gtc demo hello -o /tmp/hello.exe
           file /tmp/hello.exe
           file /tmp/hello.exe | grep -q "PE32+"
+          ./build/gtc demo isel -o /tmp/isel.exe
+          file /tmp/isel.exe | grep -q "PE32+"
       - name: 产物形态
         run: file build/gtc
 
@@ -61,6 +63,16 @@ jobs:
         run: |
           ./build/gtc.exe demo hello -o hello.exe
           ./hello.exe | grep -q "hello, gt world!"
+      - name: isel 冒烟（LIR 40+2 → ExitProcess(42)）
+        shell: bash
+        run: |
+          ./build/gtc.exe demo isel -o isel.exe
+          set +e
+          ./isel.exe
+          rc=$?
+          set -e
+          echo "isel exit code: $rc"
+          test "$rc" -eq 42
       - name: 产物形态
         shell: bash
         run: file build/gtc.exe

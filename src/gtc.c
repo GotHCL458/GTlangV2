@@ -1,4 +1,5 @@
 #include "gt_cc.h"
+#include "gt_codegen.h"
 #include "gt_common.h"
 #include "gt_diag.h"
 #include "gt_ir.h"
@@ -132,16 +133,24 @@ static int cmd_demo(int argc, char **argv) {
             which = argv[i];
         }
     }
-    if (!which || strcmp(which, "hello") != 0) {
-        gt_diag(GT_DIAG_ERROR, "demo: 用法: gtc demo hello [-o hello.exe]");
+    if (!which || (strcmp(which, "hello") != 0 && strcmp(which, "isel") != 0)) {
+        gt_diag(GT_DIAG_ERROR, "demo: 用法: gtc demo <hello|isel> [-o out.exe]");
         return 2;
     }
     err[0] = '\0';
-    if (gt_demo_hello_pe(out, err, sizeof(err)) != 0) {
-        gt_diag(GT_DIAG_ERROR, "demo: 生成失败\n%s", err[0] ? err : "(no diagnostics)");
-        return 1;
+    if (strcmp(which, "hello") == 0) {
+        if (gt_demo_hello_pe(out, err, sizeof(err)) != 0) {
+            gt_diag(GT_DIAG_ERROR, "demo: 生成失败\n%s", err[0] ? err : "(no diagnostics)");
+            return 1;
+        }
+        printf("gtc: %s 已生成（PE32+ / x86-64，导入 kernel32.dll，入口 mainCRTStartup）\n", out);
+    } else {
+        if (gt_demo_isel_pe(out, err, sizeof(err)) != 0) {
+            gt_diag(GT_DIAG_ERROR, "demo: 生成失败\n%s", err[0] ? err : "(no diagnostics)");
+            return 1;
+        }
+        printf("gtc: %s 已生成（LIR → isel/regalloc → PE32+，退出码应为 42）\n", out);
     }
-    printf("gtc: %s 已生成（PE32+ / x86-64，导入 kernel32.dll，入口 mainCRTStartup）\n", out);
     return 0;
 }
 

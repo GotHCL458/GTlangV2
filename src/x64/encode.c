@@ -269,6 +269,18 @@ void gt_x64_idiv(GtBuf *b, GtX64Mode m, int reg) {
     gt_buf_u8(b, modrm_reg(7, reg));
 }
 
+void gt_x64_neg(GtBuf *b, GtX64Mode m, int reg) {
+    emit_rex(b, m, m == GT_X64_MODE_64, false, false, reg >= 8);
+    gt_buf_u8(b, 0xF7);
+    gt_buf_u8(b, modrm_reg(3, reg));
+}
+
+void gt_x64_not(GtBuf *b, GtX64Mode m, int reg) {
+    emit_rex(b, m, m == GT_X64_MODE_64, false, false, reg >= 8);
+    gt_buf_u8(b, 0xF7);
+    gt_buf_u8(b, modrm_reg(2, reg));
+}
+
 void gt_x64_cqo(GtBuf *b, GtX64Mode m) {
     if (m == GT_X64_MODE_64) gt_buf_u8(b, 0x48);
     gt_buf_u8(b, 0x99);

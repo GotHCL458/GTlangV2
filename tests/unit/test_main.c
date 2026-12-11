@@ -1,4 +1,5 @@
 #include "gt_cc.h"
+#include "gt_codegen.h"
 #include "gt_common.h"
 #include "gt_ir.h"
 #include "gt_obj.h"
@@ -521,6 +522,91 @@ static void test_pe_build(void) {
     remove(p);
 }
 
+static GtFunc *build_add_func(void) {
+    GtFunc *f = gt_func_new("add2", 64);
+    uint32_t bb = gt_block_new(f);
+    GtOperand ops[4];
+    ops[0] = gt_op_vreg(0, 8);
+    ops[1] = gt_op_imm(40, 8);
+    gt_inst_new(f, bb, GT_OP_MOV, ops, 2);
+    ops[0] = gt_op_vreg(1, 8);
+    ops[1] = gt_op_imm(2, 8);
+    gt_inst_new(f, bb, GT_OP_MOV, ops, 2);
+    ops[0] = gt_op_vreg(2, 8);
+    ops[1] = gt_op_vreg(0, 8);
+    ops[2] = gt_op_vreg(1, 8);
+    gt_inst_new(f, bb, GT_OP_ADD, ops, 3);
+    gt_inst_new(f, bb, GT_OP_RET, NULL, 0);
+    f->vreg_count = 3;
+    return f;
+}
+
+static void test_regalloc_and_isel(void) {
+    GtFunc *f = build_add_func();
+    GtRegPlan plan;
+    GtObject *o;
+    char err[512];
+    const GtFunc *list[1];
+
+    gt_regalloc_plan(f, &plan);
+    CHECK(plan.nslots == 3);
+    CHECK(plan.frame_size % 16u == 0);
+    CHECK(plan.frame_size >= 32);
+    CHECK(gt_regalloc_slot_off(&plan, 0) < 0);
+    CHECK(gt_regalloc_slot_off(&plan, 2) < gt_regalloc_slot_off(&plan, 0));
+
+    list[0] = f;
+    err[0] = '\0';
+    o = gt_codegen_build(list, 1, err, sizeof(err));
+    CHECK(o != NULL);
+    if (!o) {
+        printf("codegen failed: %s\n", err);
+        gt_func_free(f);
+        return;
+    }
+    CHECK(o->nsections >= 1);
+    CHECK(o->sections[0].buf->len > 0);
+    {
+        const GtSymbol *s = gt_obj_find_symbol(o, "add2");
+        CHECK(s != NULL);
+        if (s) {
+            CHECK(s->kind == GT_SYM_GLOBAL);
+            CHECK(s->section == 0);
+            CHECK(s->offset == 0);
+        }
+    }
+    gt_obj_free(o);
+    gt_func_free(f);
+}
+
+static void test_isel_pe(void) {
+    const char *p = "gt_isel_test.exe";
+    char err[512];
+    FILE *f;
+    uint8_t h[0x90];
+    size_t n;
+    int rc;
+
+    err[0] = '\0';
+    rc = gt_demo_isel_pe(p, err, sizeof(err));
+    if (rc != 0) {
+        printf("isel pe failed: %s\n", err);
+        CHECK(0);
+        return;
+    }
+    CHECK(1);
+    f = fopen(p, "rb");
+    CHECK(f != NULL);
+    if (f) {
+        n = fread(h, 1, sizeof(h), f);
+        fclose(f);
+        CHECK(n >= 0x90);
+        CHECK(h[0] == 'M' && h[1] == 'Z');
+        CHECK(h[0x80] == 'P' && h[0x81] == 'E');
+    }
+    remove(p);
+}
+
 int main(void) {
     test_encode_roundtrip();
     test_ir_verify();
@@ -529,6 +615,8 @@ int main(void) {
     test_platform();
     test_embedded_cc();
     test_pe_build();
+    test_regalloc_and_isel();
+    test_isel_pe();
     printf("\nunit tests: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail == 0 ? 0 : 1;
 }
