@@ -31,6 +31,7 @@ typedef enum GtOp {
     GT_OP_RET,
     GT_OP_SAFEPOINT,
     GT_OP_TRAP,
+    GT_OP_ARG, /* ops[0]=目标 vreg，ops[1]=参数序号（imm），从 ABI 入参位置读入 */
     GT_OP__COUNT
 } GtOp;
 
@@ -57,7 +58,7 @@ typedef struct GtOperand {
 typedef struct GtInst {
     uint8_t op;
     uint8_t nops;
-    GtOperand ops[4];
+    GtOperand ops[8]; /* 调用最多 6 个实参 + 目标 + 符号 */
     int32_t next;
 } GtInst;
 
@@ -92,10 +93,15 @@ typedef struct GtFunc {
     uint32_t vreg_count;
     uint32_t nmaps;
     GtStackMap *maps;
+    /* 符号名驻留池：LIR 操作数里的 sym 指向这里，随函数一起释放 */
+    char **syms;
+    uint32_t nsyms;
+    uint32_t syms_cap;
 } GtFunc;
 
 GtFunc *gt_func_new(const char *name, uint8_t bits);
 void gt_func_free(GtFunc *f);
+const char *gt_func_intern(GtFunc *f, const char *sym); /* 稳定化符号名（随函数释放） */
 uint32_t gt_block_new(GtFunc *f);
 uint32_t gt_inst_new(GtFunc *f, uint32_t block, GtOp op, const GtOperand *ops, uint32_t nops);
 
@@ -132,5 +138,8 @@ typedef struct GtVerifyError {
 bool gt_ir_verify(const GtFunc *f, GtVerifyError *err);
 const char *gt_verify_code_name(GtVerifyCode code);
 void gt_ir_dump(const GtFunc *f, FILE *out);
+
+/* 优化：块内常量折叠 + 死指令删除；返回被改写的指令数 */
+uint32_t gt_lir_opt(GtFunc *f);
 
 #endif /* GT_IR_H */

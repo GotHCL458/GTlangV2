@@ -1,7 +1,9 @@
 #include "gt_cc.h"
 #include "gt_codegen.h"
 #include "gt_common.h"
+#include "gt_ast.h"
 #include "gt_encoding.h"
+#include "gt_front.h"
 #include "gt_ir.h"
 #include "gt_obj.h"
 #include "gt_platform.h"
@@ -237,6 +239,31 @@ static void test_encode_roundtrip(void) {
     gt_x64_push(b, GT_X64_MODE_32, GT_RAX);
     expect_hex(b, "50");
     expect_text(b, GT_X64_MODE_32, "push eax");
+    gt_buf_reset(b);
+
+    /* cdecl 压栈：push imm32 / push dword [esp+4] */
+    gt_x64_push_imm(b, 42);
+    expect_hex(b, "68 2a 00 00 00");
+    gt_buf_reset(b);
+
+    mem.base = GT_RSP;
+    mem.index = -1;
+    mem.scale = 1;
+    mem.disp = 4;
+    mem.rip = false;
+    gt_x64_push_mem(b, GT_X64_MODE_32, &mem);
+    expect_hex(b, "ff 74 24 04");
+    gt_buf_reset(b);
+
+    /* 绝对地址间接调用（PE32 导入 IAT） */
+    mem.base = -1;
+    mem.disp = 0;
+    gt_x64_call_mem(b, GT_X64_MODE_32, &mem);
+    expect_hex(b, "ff 14 25 00 00 00 00");
+    gt_buf_reset(b);
+
+    gt_x64_int80(b);
+    expect_hex(b, "cd 80");
     gt_buf_reset(b);
 
     gt_buf_free(b);
@@ -668,6 +695,313 @@ static void test_encoding(void) {
     CHECK(gt_out_encoding_name() != NULL);
 }
 
+static void test_abi_targets(void) {
+    const GtAbi *a;
+
+    a = gt_abi_for_target("x86_64-win64");
+    CHECK(a->bits == 64 && !a->stack_args && strcmp(a->name, "win64") == 0);
+    a = gt_abi_for_target("x86_64-linux");
+    CHECK(a->bits == 64 && a->n_arg_regs == 6);
+    a = gt_abi_for_target("i686-win32");
+    CHECK(a->bits == 32 && a->stack_args && a->n_arg_regs == 0);
+    a = gt_abi_for_target("i686-linux");
+    CHECK(a->bits == 32 && a->kind == GT_ABI_SYSV32);
+    CHECK(gt_abi_win32()->n_callee_saved == 3);
+}
+
+static GtFunc *build_exit_func(int64_t a, int64_t b) {
+    GtFunc *f = gt_func_new("main", 64);
+    uint32_t bb = gt_block_new(f);
+    GtOperand ops[4];
+    ops[0] = gt_op_vreg(0, 8);
+    ops[1] = gt_op_imm(a, 8);
+    gt_inst_new(f, bb, GT_OP_MOV, ops, 2);
+    ops[0] = gt_op_vreg(1, 8);
+    ops[1] = gt_op_imm(b, 8);
+    gt_inst_new(f, bb, GT_OP_MOV, ops, 2);
+    ops[0] = gt_op_vreg(2, 8);
+    ops[1] = gt_op_vreg(0, 8);
+    ops[2] = gt_op_vreg(1, 8);
+    gt_inst_new(f, bb, GT_OP_ADD, ops, 3);
+    gt_inst_new(f, bb, GT_OP_SAFEPOINT, NULL, 0);
+    ops[0] = gt_op_none();
+    ops[1] = gt_op_sym("__gt_exit", 8);
+    ops[2] = gt_op_vreg(2, 8);
+    gt_inst_new(f, bb, GT_OP_CALL, ops, 3);
+    gt_inst_new(f, bb, GT_OP_RET, NULL, 0);
+    f->vreg_count = 3;
+    return f;
+}
+
+static void test_lir_opt(void) {
+    GtFunc *f = build_exit_func(40, 2);
+    uint32_t changed = gt_lir_opt(f);
+    uint32_t i;
+    int folded = 0;
+    CHECK(changed >= 1);
+    for (i = 0; i < f->ninsts; i++) {
+        const GtInst *ins = &f->insts[i];
+        if (ins->op == GT_OP_MOV && ins->nops == 2 && ins->ops[1].kind == GT_OK_IMM)
+            folded = 1;
+    }
+    CHECK(folded); /* add 40,2 折叠为 mov imm */
+    /* 折叠后原本的常量定义变成死代码，后续一遍会清掉；最终达到不动点 */
+    while (gt_lir_opt(f) != 0) {
+    }
+    CHECK(gt_lir_opt(f) == 0);
+    gt_func_free(f);
+
+    /* DCE：未使用的结果被删除 */
+    f = gt_func_new("dce", 64);
+    {
+        uint32_t bb = gt_block_new(f);
+        GtOperand ops[4];
+        ops[0] = gt_op_vreg(0, 8);
+        ops[1] = gt_op_imm(7, 8);
+        gt_inst_new(f, bb, GT_OP_MOV, ops, 2);
+        gt_inst_new(f, bb, GT_OP_SAFEPOINT, NULL, 0);
+        ops[0] = gt_op_none();
+        ops[1] = gt_op_sym("__gt_exit", 8);
+        ops[2] = gt_op_imm(0, 8);
+        gt_inst_new(f, bb, GT_OP_CALL, ops, 3);
+        gt_inst_new(f, bb, GT_OP_RET, NULL, 0);
+        f->vreg_count = 1;
+    }
+    CHECK(gt_lir_opt(f) >= 1);
+    CHECK(f->blocks[0].first >= 0);
+    gt_func_free(f);
+}
+
+static void test_obj32_roundtrip(void) {
+    GtFunc *f = build_exit_func(40, 2);
+    const GtFunc *list[1];
+    const GtAbi *abi = gt_abi_win32();
+    GtObject *o;
+    GtObject *rd;
+    char err[512];
+
+    list[0] = f;
+    err[0] = '\0';
+    o = gt_codegen_build(list, 1, abi, err, sizeof(err));
+    CHECK(o != NULL);
+    if (!o) {
+        gt_func_free(f);
+        return;
+    }
+    /* 目标文件里外部符号必须已登记（这里补上运行时入口的导入符号） */
+    gt_obj_add_symbol(o, "__gt_exit", GT_SYM_IMPORT, 0, 0, NULL);
+    CHECK(gt_obj_write_coff32(o, "gt_coff32_test.obj", err, sizeof(err)) == 0);
+    rd = gt_obj_read("gt_coff32_test.obj", err, sizeof(err));
+    CHECK(rd != NULL);
+    if (rd) {
+        CHECK(gt_obj_find_symbol(rd, "main") != NULL);
+        CHECK(rd->nsections >= 1);
+        CHECK(rd->nrelocs >= 1);
+        gt_obj_free(rd);
+    }
+    CHECK(gt_obj_write_elf32(o, "gt_elf32_test.o", err, sizeof(err)) == 0);
+    rd = gt_obj_read("gt_elf32_test.o", err, sizeof(err));
+    CHECK(rd != NULL);
+    if (rd) {
+        CHECK(gt_obj_find_symbol(rd, "main") != NULL);
+        {
+            uint32_t i;
+            int found_abs32 = 0;
+            for (i = 0; i < rd->nrelocs; i++) {
+                if (rd->relocs[i].kind == GT_RELOC_ABS32) found_abs32 = 1;
+            }
+            CHECK(found_abs32 == 0); /* 该函数只有 REL32 */
+        }
+        gt_obj_free(rd);
+    }
+    gt_obj_free(o);
+    gt_func_free(f);
+    remove("gt_coff32_test.obj");
+    remove("gt_elf32_test.o");
+}
+
+static void test_isel_targets32(void) {
+    const char *pe = "gt_isel32_test.exe";
+    const char *elf = "gt_isel32_test.elf";
+    char err[512];
+    FILE *fp;
+    uint8_t h[0x100];
+    size_t n;
+    int rc;
+
+    err[0] = '\0';
+    rc = gt_demo_isel("i686-win32", pe, err, sizeof(err));
+    if (rc != 0) {
+        printf("isel pe32 failed: %s\n", err);
+        CHECK(0);
+    } else {
+        CHECK(1);
+        fp = fopen(pe, "rb");
+        CHECK(fp != NULL);
+        if (fp) {
+            n = fread(h, 1, sizeof(h), fp);
+            fclose(fp);
+            CHECK(n >= 0x98);
+            CHECK(h[0] == 'M' && h[1] == 'Z');
+            CHECK(h[0x80] == 'P' && h[0x81] == 'E');
+            CHECK(h[0x84] == 0x4C && h[0x85] == 0x01); /* IMAGE_FILE_MACHINE_I386 */
+            CHECK(h[0x98] == 0x0B && h[0x99] == 0x01); /* PE32 magic */
+        }
+        remove(pe);
+    }
+
+    err[0] = '\0';
+    rc = gt_demo_isel("i686-linux", elf, err, sizeof(err));
+    if (rc != 0) {
+        printf("isel elf32 failed: %s\n", err);
+        CHECK(0);
+    } else {
+        CHECK(1);
+        fp = fopen(elf, "rb");
+        CHECK(fp != NULL);
+        if (fp) {
+            n = fread(h, 1, sizeof(h), fp);
+            fclose(fp);
+            CHECK(n >= 52);
+            CHECK(h[0] == 0x7F && h[1] == 'E' && h[2] == 'L' && h[3] == 'F');
+            CHECK(h[4] == 1);                   /* ELFCLASS32 */
+            CHECK(h[16] == 2 && h[17] == 0);    /* ET_EXEC */
+            CHECK(h[18] == 3 && h[19] == 0);    /* EM_386 */
+        }
+        remove(elf);
+    }
+}
+
+static void test_inspect(void) {
+    char err[512];
+    char buf[8192];
+    FILE *tmp;
+    size_t n;
+
+    err[0] = '\0';
+    if (gt_demo_isel("x86_64-win64", "gt_inspect_test.exe", err, sizeof(err)) != 0) {
+        printf("inspect pe build failed: %s\n", err);
+        CHECK(0);
+        return;
+    }
+    tmp = tmpfile();
+    CHECK(tmp != NULL);
+    if (tmp) {
+        buf[0] = '\0';
+        CHECK(gt_inspect_file("gt_inspect_test.exe", tmp, err, sizeof(err)) == 0);
+        fflush(tmp);
+        fseek(tmp, 0, SEEK_SET);
+        n = fread(buf, 1, sizeof(buf) - 1, tmp);
+        buf[n] = '\0';
+        fclose(tmp);
+        CHECK(strstr(buf, "PE32+") != NULL);
+        CHECK(strstr(buf, ".text") != NULL);
+    }
+    remove("gt_inspect_test.exe");
+
+    /* 32 位 PE 导入表查看 */
+    err[0] = '\0';
+    if (gt_demo_isel("i686-win32", "gt_inspect32_test.exe", err, sizeof(err)) == 0) {
+        tmp = tmpfile();
+        if (tmp) {
+            buf[0] = '\0';
+            CHECK(gt_inspect_file("gt_inspect32_test.exe", tmp, err, sizeof(err)) == 0);
+            fflush(tmp);
+            fseek(tmp, 0, SEEK_SET);
+            n = fread(buf, 1, sizeof(buf) - 1, tmp);
+            buf[n] = '\0';
+            fclose(tmp);
+            CHECK(strstr(buf, "PE32 (i386)") != NULL);
+            CHECK(strstr(buf, "ExitProcess") != NULL);
+        }
+        remove("gt_inspect32_test.exe");
+    }
+}
+
+static void test_lexer_tokens(void) {
+    GtTokens t;
+    int errs = 0;
+    const char *src = "fn main() {\n  x := 0x10 // 2\n  // comment line\n  y := 1\n}\n";
+    uint32_t i;
+    int saw_idiv = 0, saw_int16 = 0, saw_comment_skipped = 0;
+
+    memset(&t, 0, sizeof(t));
+    CHECK(gt_lex_all("lex.gt", src, &t, &errs));
+    CHECK(errs == 0);
+    CHECK(t.count > 10);
+    for (i = 0; i < t.count; i++) {
+        if (t.items[i].kind == GT_TK_SLASHSLASH) saw_idiv = 1;
+        if (t.items[i].kind == GT_TK_INT && t.items[i].ival == 16) saw_int16 = 1;
+        if (t.items[i].kind == GT_TK_IDENT && strcmp(t.items[i].text, "comment") == 0) saw_comment_skipped = 1;
+    }
+    CHECK(saw_idiv);            /* 行中 // 是整除运算符 */
+    CHECK(saw_int16);           /* 0x10 */
+    CHECK(!saw_comment_skipped); /* 行首 // 是注释 */
+    gt_tokens_free(&t);
+}
+
+static void test_front_check(void) {
+    CHECK(gt_front_check_source("ok.gt", "fn main() -> i64 { return 40 + 2 }\n") == 0);
+    CHECK(gt_front_check_source("bad.gt", "fn main( {\n") > 0);
+    CHECK(gt_front_check_source("type.gt", "fn main() -> i64 { x := true + 1\n return 0 }\n") > 0);
+    CHECK(gt_front_check_source("str.gt", "fn main() { put(\"hi\") }\n") > 0);
+    CHECK(gt_front_check_source("for.gt",
+                                "fn main() -> i64 { s := 0\n for i in 0..3 { s += i }\n return s }\n") == 0);
+}
+
+static void test_front_build(void) {
+    const char *src = "fn add(a: i64, b: i64) -> i64 { return a + b }\nfn main() -> i64 { return add(40, 2) }\n";
+    char err[512];
+    FILE *f;
+    uint8_t h[0x100];
+    size_t n;
+
+    err[0] = '\0';
+    CHECK(gt_front_build_source("unit.gt", src, "x86_64-win64", "gt_front_pe.exe", err, sizeof(err)) == 0);
+    f = fopen("gt_front_pe.exe", "rb");
+    CHECK(f != NULL);
+    if (f) {
+        n = fread(h, 1, sizeof(h), f);
+        fclose(f);
+        CHECK(n >= 0x98);
+        CHECK(h[0] == 'M' && h[1] == 'Z');
+        CHECK(h[0x80] == 'P' && h[0x81] == 'E');
+        CHECK(h[0x98] == 0x0B && h[0x99] == 0x02);
+    }
+    remove("gt_front_pe.exe");
+
+    err[0] = '\0';
+    CHECK(gt_front_build_source("unit.gt", src, "i686-win32", "gt_front_pe32.exe", err, sizeof(err)) == 0);
+    f = fopen("gt_front_pe32.exe", "rb");
+    CHECK(f != NULL);
+    if (f) {
+        n = fread(h, 1, sizeof(h), f);
+        fclose(f);
+        CHECK(n >= 0x98);
+        CHECK(h[0x84] == 0x4C && h[0x85] == 0x01);
+        CHECK(h[0x98] == 0x0B && h[0x99] == 0x01);
+    }
+    remove("gt_front_pe32.exe");
+
+    err[0] = '\0';
+    CHECK(gt_front_build_source("unit.gt", src, "x86_64-linux", "gt_front_elf", err, sizeof(err)) == 0);
+    f = fopen("gt_front_elf", "rb");
+    CHECK(f != NULL);
+    if (f) {
+        n = fread(h, 1, sizeof(h), f);
+        fclose(f);
+        CHECK(n >= 64);
+        CHECK(h[0] == 0x7F && h[1] == 'E' && h[2] == 'L' && h[3] == 'F');
+        CHECK(h[4] == 2);
+    }
+    remove("gt_front_elf");
+
+    /* 缺少 main：必须失败 */
+    CHECK(gt_front_build_source("nomain.gt", "fn f() -> i64 { return 1 }\n", "x86_64-win64", "gt_front_none.exe", err,
+                                sizeof(err)) != 0);
+    remove("gt_front_none.exe");
+}
+
 int main(void) {
     test_encode_roundtrip();
     test_ir_verify();
@@ -679,6 +1013,14 @@ int main(void) {
     test_pe_build();
     test_regalloc_and_isel();
     test_isel_targets();
+    test_abi_targets();
+    test_lir_opt();
+    test_obj32_roundtrip();
+    test_isel_targets32();
+    test_inspect();
+    test_lexer_tokens();
+    test_front_check();
+    test_front_build();
     printf("\nunit tests: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail == 0 ? 0 : 1;
 }

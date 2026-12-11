@@ -33,4 +33,8 @@ int gt_demo_cinterop(const char *target_id, const char *c_object, const char *ou
 /* 内建最小运行时：追加 __gt_exit（Win64 走 ExitProcess 导入；SysV 走 exit 系统调用） */
 void gt_rt_add_exit(GtObject *obj, const GtAbi *abi);
 
+/* PE 启动壳：__gt_start 调用 entry 并把返回值传给 ExitProcess。
+ * （静态 ELF 由链接器自带的 _start 负责，无需调用本函数。） */
+void gt_rt_add_start(GtObject *obj, const GtAbi *abi, const char *entry);
+
 #endif /* GT_CODEGEN_H */

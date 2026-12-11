@@ -203,6 +203,22 @@ void gt_x64_pop(GtBuf *b, GtX64Mode m, int reg) {
     gt_buf_u8(b, (uint8_t)(0x58 | (reg & 7)));
 }
 
+void gt_x64_push_imm(GtBuf *b, int32_t imm) {
+    gt_buf_u8(b, 0x68);
+    gt_buf_u32(b, (uint32_t)imm);
+}
+
+void gt_x64_push_mem(GtBuf *b, GtX64Mode m, const GtMem *mem) {
+    emit_rex(b, m, false, false, mem_rex_x(mem), mem_rex_b(mem));
+    gt_buf_u8(b, 0xFF);
+    emit_mem(b, m, 6, mem);
+}
+
+void gt_x64_int80(GtBuf *b) {
+    gt_buf_u8(b, 0xCD);
+    gt_buf_u8(b, 0x80);
+}
+
 void gt_x64_ret(GtBuf *b) {
     gt_buf_u8(b, 0xC3);
 }

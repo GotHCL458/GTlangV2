@@ -2,7 +2,6 @@
 
 #include "gt_x64.h"
 
-#define IMAGE_BASE 0x140000000ull
 #define SEC_ALIGN 0x1000u
 #define FILE_ALIGN 0x200u
 
@@ -48,7 +47,8 @@ static int obj_sec_to_out(int obj_idx, const int *sec_map) {
     return sec_map[obj_idx];
 }
 
-int gt_pe_link(const GtObject *o, const char *path, const char *entry, char *err, size_t errcap) {
+/* bits = 32：PE32（i386）；bits = 64：PE32+（x86-64） */
+static int pe_link_bits(const GtObject *o, const char *path, const char *entry, int bits, char *err, size_t errcap) {
     LSec secs[GT_MAX_SECTIONS + 4];
     int sec_map[GT_MAX_SECTIONS];
     uint32_t nsec = 0;
@@ -62,6 +62,9 @@ int gt_pe_link(const GtObject *o, const char *path, const char *entry, char *err
     uint32_t rdata_extra_base = 0;
     uint32_t idata_size;
     uint32_t entry_rva = 0;
+    uint32_t opt_size = bits == 32 ? 224u : 240u;
+    uint32_t thunk = bits == 32 ? 4u : 8u;
+    uint64_t image_base = bits == 32 ? 0x400000ull : 0x140000000ull;
     uint32_t headers_size, size_of_image;
     int text_i, rdata_i, idata_i = -1, rdata_sec = -1;
     GtBuf *out = NULL;
@@ -133,7 +136,7 @@ int gt_pe_link(const GtObject *o, const char *path, const char *entry, char *err
         secs[nsec].flags = GT_SEC_RDONLY;
         rdata_sec = (int)nsec++;
     }
-    idata_size = 40 + (nimports + 1) * 8 + (nimports + 1) * 8;
+    idata_size = 40 + (nimports + 1) * thunk + (nimports + 1) * thunk;
     idata_i = (int)nsec;
     snprintf(secs[nsec].name, sizeof(secs[nsec].name), ".idata");
     secs[nsec].flags = GT_SEC_DATA;
@@ -159,7 +162,7 @@ int gt_pe_link(const GtObject *o, const char *path, const char *entry, char *err
             rva += align_up(secs[i].size ? secs[i].size : 1, SEC_ALIGN);
         }
         size_of_image = rva;
-        headers_size = align_up(0x188u + 40u * nsec, FILE_ALIGN);
+        headers_size = align_up(0x80u + 4u + 20u + opt_size + 40u * nsec, FILE_ALIGN);
         {
             uint32_t foff = headers_size;
             for (i = 0; i < nsec; i++) {
@@ -174,7 +177,7 @@ int gt_pe_link(const GtObject *o, const char *path, const char *entry, char *err
         LSec *id = &secs[idata_i];
         LSec *rd = rdata_sec >= 0 ? &secs[rdata_sec] : NULL;
         uint32_t ilt_rva = id->rva + 40;
-        uint32_t iat_rva = ilt_rva + (nimports + 1) * 8;
+        uint32_t iat_rva = ilt_rva + (nimports + 1) * thunk;
         if (dll && rd) {
             uint32_t v = ilt_rva;
             memcpy(id->data, &v, 4);
@@ -185,9 +188,15 @@ int gt_pe_link(const GtObject *o, const char *path, const char *entry, char *err
         }
         for (i = 0; i < nimports; i++) {
             uint32_t v = rd->rva + rdata_extra_base + name_off[i];
-            iat_slot[i] = iat_rva + i * 8;
-            memcpy(id->data + 40 + i * 8, &v, 4);
-            memcpy(id->data + 40 + (nimports + 1) * 8 + i * 8, &v, 4);
+            iat_slot[i] = iat_rva + i * thunk;
+            if (thunk == 4) {
+                memcpy(id->data + 40 + i * 4, &v, 4);
+                memcpy(id->data + 40 + (nimports + 1) * 4 + i * 4, &v, 4);
+            } else {
+                uint64_t v64 = v;
+                memcpy(id->data + 40 + i * 8, &v64, 8);
+                memcpy(id->data + 40 + (nimports + 1) * 8 + i * 8, &v64, 8);
+            }
         }
     }
 
@@ -235,8 +244,15 @@ int gt_pe_link(const GtObject *o, const char *path, const char *entry, char *err
             }
             disp = (int32_t)((int64_t)target + rel->addend - (int64_t)(site + 4));
             memcpy(secs[out_rel].data + rel->offset, &disp, 4);
+        } else if (rel->kind == GT_RELOC_ABS32) {
+            uint32_t va = (uint32_t)(image_base + target + (uint64_t)rel->addend);
+            if (rel->offset + 4 > secs[out_rel].size) {
+                if (err && errcap) snprintf(err, errcap, "pe: ABS32 越界 %s\n", rel->sym);
+                goto done;
+            }
+            memcpy(secs[out_rel].data + rel->offset, &va, 4);
         } else {
-            uint64_t va = IMAGE_BASE + target + (uint64_t)rel->addend;
+            uint64_t va = image_base + target + (uint64_t)rel->addend;
             if (rel->offset + 8 > secs[out_rel].size) {
                 if (err && errcap) snprintf(err, errcap, "pe: ABS64 越界 %s\n", rel->sym);
                 goto done;
@@ -274,20 +290,20 @@ int gt_pe_link(const GtObject *o, const char *path, const char *entry, char *err
         gt_buf_add(out, dos, sizeof(dos));
 
         gt_buf_add(out, "PE\0\0", 4);
-        put_u16(out, 0x8664);
+        put_u16(out, bits == 32 ? 0x014C : 0x8664);
         put_u16(out, (uint16_t)nsec);
         put_u32(out, 0);
         put_u32(out, 0);
         put_u32(out, 0);
-        put_u16(out, 240);
-        put_u16(out, 0x0022);
+        put_u16(out, (uint16_t)opt_size);
+        put_u16(out, bits == 32 ? 0x0102 : 0x0022); /* 32BIT_MACHINE | EXECUTABLE */
 
         for (i = 0; i < nsec; i++) {
             if (secs[i].flags & GT_SEC_TEXT) size_code += align_up(secs[i].size, FILE_ALIGN);
             else size_init += align_up(secs[i].size, FILE_ALIGN);
         }
 
-        put_u16(out, 0x20B);
+        put_u16(out, bits == 32 ? 0x010B : 0x020B);
         gt_buf_u8(out, 1);
         gt_buf_u8(out, 0);
         put_u32(out, size_code);
@@ -295,7 +311,9 @@ int gt_pe_link(const GtObject *o, const char *path, const char *entry, char *err
         put_u32(out, 0);
         put_u32(out, entry_rva);
         put_u32(out, secs[text_i].rva);
-        put_u64(out, IMAGE_BASE);
+        if (bits == 32) put_u32(out, secs[text_i].rva); /* BaseOfData */
+        if (bits == 32) put_u32(out, (uint32_t)image_base);
+        else put_u64(out, image_base);
         put_u32(out, SEC_ALIGN);
         put_u32(out, FILE_ALIGN);
         put_u16(out, 6);
@@ -310,10 +328,17 @@ int gt_pe_link(const GtObject *o, const char *path, const char *entry, char *err
         put_u32(out, 0);
         put_u16(out, 3);
         put_u16(out, 0);
-        put_u64(out, 0x100000);
-        put_u64(out, 0x1000);
-        put_u64(out, 0x100000);
-        put_u64(out, 0x1000);
+        if (bits == 32) {
+            put_u32(out, 0x100000);
+            put_u32(out, 0x1000);
+            put_u32(out, 0x100000);
+            put_u32(out, 0x1000);
+        } else {
+            put_u64(out, 0x100000);
+            put_u64(out, 0x1000);
+            put_u64(out, 0x100000);
+            put_u64(out, 0x1000);
+        }
         put_u32(out, 0);
         put_u32(out, 16);
         for (i = 0; i < 16; i++) {
@@ -321,8 +346,8 @@ int gt_pe_link(const GtObject *o, const char *path, const char *entry, char *err
                 put_u32(out, secs[idata_i].rva);
                 put_u32(out, 40);
             } else if (i == 12) {
-                put_u32(out, secs[idata_i].rva + 40 + (nimports + 1) * 8);
-                put_u32(out, (nimports + 1) * 8);
+                put_u32(out, secs[idata_i].rva + 40 + (nimports + 1) * thunk);
+                put_u32(out, (nimports + 1) * thunk);
             } else {
                 put_u32(out, 0);
                 put_u32(out, 0);
@@ -367,4 +392,12 @@ done:
     gt_buf_free(rdata_extra);
     for (i = 0; i < nsec; i++) free(secs[i].data);
     return rc;
+}
+
+int gt_pe_link(const GtObject *o, const char *path, const char *entry, char *err, size_t errcap) {
+    return pe_link_bits(o, path, entry, 64, err, errcap);
+}
+
+int gt_pe_link32(const GtObject *o, const char *path, const char *entry, char *err, size_t errcap) {
+    return pe_link_bits(o, path, entry, 32, err, errcap);
 }

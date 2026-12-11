@@ -76,10 +76,13 @@ void gt_x64_test_ri(GtBuf *b, GtX64Mode m, int reg, int32_t imm);
 void gt_x64_lea(GtBuf *b, GtX64Mode m, int dst, const GtMem *mem);
 void gt_x64_push(GtBuf *b, GtX64Mode m, int reg);
 void gt_x64_pop(GtBuf *b, GtX64Mode m, int reg);
+void gt_x64_push_imm(GtBuf *b, int32_t imm);
+void gt_x64_push_mem(GtBuf *b, GtX64Mode m, const GtMem *mem);
 void gt_x64_ret(GtBuf *b);
 void gt_x64_ret_imm(GtBuf *b, uint16_t imm);
 void gt_x64_nop(GtBuf *b);
 void gt_x64_syscall(GtBuf *b);
+void gt_x64_int80(GtBuf *b); /* i386：int 0x80 */
 void gt_x64_jmp_rel32(GtBuf *b, int32_t rel);
 void gt_x64_jcc_rel32(GtBuf *b, GtCond cond, int32_t rel);
 void gt_x64_call_rel32(GtBuf *b, int32_t rel);

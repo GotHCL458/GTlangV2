@@ -1,11 +1,12 @@
 #include "gt_codegen.h"
 
-/* B2/B3 冒烟：纯 LIR 程序 → isel/regalloc → COFF/PE 或 ELF64。
+/* B2/B3 冒烟：纯 LIR 程序 → isel/regalloc → COFF/PE 或 ELF。
  * 计算 40 + 2 并作为 __gt_exit 的退出码，两个平台都可用 $? 校验。 */
 int gt_demo_isel(const char *target_id, const char *out_path, char *err, size_t errcap) {
-    bool win = !(target_id && strstr(target_id, "linux"));
-    const GtAbi *abi = win ? gt_abi_win64() : gt_abi_sysv64();
-    GtFunc *f = gt_func_new("main", 64);
+    const GtAbi *abi = gt_abi_for_target(target_id);
+    bool is_linux = (abi->kind == GT_ABI_SYSV64 || abi->kind == GT_ABI_SYSV32);
+    bool bits32 = (abi->bits == 32);
+    GtFunc *f = gt_func_new("main", abi->bits);
     uint32_t bb = gt_block_new(f);
     GtOperand ops[4];
     const GtFunc *list[1];
@@ -42,7 +43,13 @@ int gt_demo_isel(const char *target_id, const char *out_path, char *err, size_t 
         return -1;
     }
     gt_rt_add_exit(obj, abi);
-    rc = win ? gt_pe_link(obj, out_path, "main", err, errcap) : gt_elf_link(obj, out_path, "main", err, errcap);
+    if (bits32) {
+        rc = is_linux ? gt_elf_link32(obj, out_path, "main", err, errcap)
+                      : gt_pe_link32(obj, out_path, "main", err, errcap);
+    } else {
+        rc = is_linux ? gt_elf_link(obj, out_path, "main", err, errcap)
+                      : gt_pe_link(obj, out_path, "main", err, errcap);
+    }
     gt_obj_free(obj);
     gt_func_free(f);
     return rc;

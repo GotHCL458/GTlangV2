@@ -3,8 +3,8 @@
 /* C 互操作冒烟：GTLang 侧 LIR 调用 C 侧 gt_add(40, 2)，结果作为退出码。
  * C 目标文件由内嵌 TCC 编译产出（gtc cc -c），经读入/合并后由自带链接器链接。 */
 int gt_demo_cinterop(const char *target_id, const char *c_object, const char *out_path, char *err, size_t errcap) {
-    bool win = !(target_id && strstr(target_id, "linux"));
-    const GtAbi *abi = win ? gt_abi_win64() : gt_abi_sysv64();
+    const GtAbi *abi = gt_abi_for_target(target_id);
+    bool is_linux = (abi->kind == GT_ABI_SYSV64 || abi->kind == GT_ABI_SYSV32);
     GtFunc *f;
     uint32_t bb;
     GtOperand ops[4];
@@ -15,6 +15,10 @@ int gt_demo_cinterop(const char *target_id, const char *c_object, const char *ou
 
     if (!c_object) {
         if (err && errcap) snprintf(err, errcap, "cinterop: 缺少 C 目标文件\n");
+        return -1;
+    }
+    if (abi->bits != 64) {
+        if (err && errcap) snprintf(err, errcap, "cinterop: 内嵌 TCC 仅产出 x86-64 目标文件，暂不支持 32 位目标\n");
         return -1;
     }
 
@@ -71,7 +75,8 @@ int gt_demo_cinterop(const char *target_id, const char *c_object, const char *ou
     gt_obj_free(cobj);
 
     gt_rt_add_exit(obj, abi);
-    rc = win ? gt_pe_link(obj, out_path, "main", err, errcap) : gt_elf_link(obj, out_path, "main", err, errcap);
+    rc = is_linux ? gt_elf_link(obj, out_path, "main", err, errcap)
+                  : gt_pe_link(obj, out_path, "main", err, errcap);
     gt_obj_free(obj);
     gt_func_free(f);
     return rc;

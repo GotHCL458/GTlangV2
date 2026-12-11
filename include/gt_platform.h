@@ -25,4 +25,9 @@ void gt_platform_print_help(FILE *out);
 void gt_platform_print_targets(FILE *out);
 void gt_platform_print_doctor(FILE *out);
 
+/* 启动耗时诊断：gt_now_ms 为单调时钟（毫秒）；gt_process_age_ms 为
+ * “进程创建 → 当前”的毫秒数（Windows 可用，用于区分加载/杀软扫描与自身代码耗时）。 */
+double gt_now_ms(void);
+double gt_process_age_ms(void);
+
 #endif /* GT_PLATFORM_H */

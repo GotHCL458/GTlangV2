@@ -78,8 +78,8 @@ bool gt_ir_verify(const GtFunc *f, GtVerifyError *err) {
         while (cur >= 0) {
             const GtInst *ins = &f->insts[cur];
             uint32_t i;
-            if (ins->nops > 4) {
-                set_err(err, GT_VERIFY_TOO_MANY_OPERANDS, bi, (uint32_t)cur, "操作数数量 %u 超过 4", ins->nops);
+            if (ins->nops > 8) {
+                set_err(err, GT_VERIFY_TOO_MANY_OPERANDS, bi, (uint32_t)cur, "操作数数量 %u 超过 8", ins->nops);
                 ok = false;
                 break;
             }

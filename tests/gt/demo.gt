@@ -1,0 +1,24 @@
+// 前端语法/语义演示：循环、分支、函数调用、常量、短路逻辑与三元表达式。
+// 编译后退出码应为 42。
+fn add(a: i64, b: i64) -> i64 {
+    return a + b
+}
+
+const BASE = 2
+
+fn main() -> i64 {
+    sum := 0
+    for i in 0..5 {
+        if i == 3 { continue }
+        sum += i
+    }
+    loop 3 {
+        sum += 1
+    }
+    x := 1
+    while x < 3 {
+        x += 1
+    }
+    ok := sum == 10 && x == 3
+    return add(sum * 4, BASE) if ok else 99
+}

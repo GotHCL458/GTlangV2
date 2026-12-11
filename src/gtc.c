@@ -1,6 +1,7 @@
 #include "gt_cc.h"
 #include "gt_codegen.h"
 #include "gt_common.h"
+#include "gt_front.h"
 
 #define GT_IO_ADAPT 1
 #include "gt_encoding.h"
@@ -45,12 +46,14 @@ static int cmd_targets(void) {
     return 0;
 }
 
+static const char *output_kind(const char *target);
+
 static int cmd_doctor(void) {
     uint32_t nstubs = 0;
     const GtStub *stubs = gt_stub_table(&nstubs);
     gt_platform_print_doctor(stdout);
     printf("  code stubs    : %u（%s ...）\n", (unsigned)nstubs, nstubs ? stubs[0].name : "-");
-    printf("  status        : B0/B1 骨架（前端尚未接入）\n");
+    printf("  status        : B3（编码器/isel/regalloc/COFF+ELF 写出/PE+ELF 链接/查看器/多目标链接）\n");
     return 0;
 }
 
@@ -110,17 +113,164 @@ static int cmd_cc(int argc, char **argv) {
 }
 
 static int cmd_build(int argc, char **argv) {
-    GT_UNUSED(argc);
-    GT_UNUSED(argv);
-    gt_diag(GT_DIAG_ERROR, "build: 前端尚未接入（B0/B1 仅提供后端骨架）；可用: gtc doctor / targets / cc");
-    return 2;
+    const char *in = NULL;
+    const char *out = NULL;
+    const char *target = NULL;
+    char err[1024];
+    char *src = NULL;
+    int i;
+
+    for (i = 0; i < argc; i++) {
+        if (strcmp(argv[i], "-o") == 0 && i + 1 < argc) {
+            out = argv[++i];
+        } else if (strncmp(argv[i], "--target=", 9) == 0) {
+            target = argv[i] + 9;
+        } else if (!in && argv[i][0] != '-') {
+            in = argv[i];
+        }
+    }
+    if (!in || !out) {
+        gt_diag(GT_DIAG_ERROR, "build: 用法: gtc build <src.gt> -o <out> [--target=<id>]");
+        return 2;
+    }
+    if (read_file(in, &src) != 0) {
+        gt_diag(GT_DIAG_ERROR, "build: 无法读取 %s", in);
+        return 1;
+    }
+    err[0] = '\0';
+    if (gt_front_build_source(in, src, target, out, err, sizeof(err)) != 0) {
+        free(src);
+        gt_diag(GT_DIAG_ERROR, "build: 编译失败\n%s", err[0] ? err : "(no diagnostics)");
+        return 1;
+    }
+    free(src);
+    printf("gtc: %s 已生成（%s，入口 main）\n", out, output_kind(target));
+    return 0;
+}
+
+static int cmd_check(int argc, char **argv) {
+    const char *in = NULL;
+    char *src = NULL;
+    int i, errors;
+
+    for (i = 0; i < argc; i++) {
+        if (!in && argv[i][0] != '-') {
+            in = argv[i];
+            break;
+        }
+    }
+    if (!in) {
+        gt_diag(GT_DIAG_ERROR, "check: 用法: gtc check <src.gt>");
+        return 2;
+    }
+    if (read_file(in, &src) != 0) {
+        gt_diag(GT_DIAG_ERROR, "check: 无法读取 %s", in);
+        return 1;
+    }
+    errors = gt_front_check_source(in, src);
+    free(src);
+    if (errors != 0) {
+        gt_diag(GT_DIAG_ERROR, "check: %s 有 %d 个错误", in, errors);
+        return 1;
+    }
+    printf("gtc: %s 检查通过（词法/语法/类型/LIR 校验）\n", in);
+    return 0;
 }
 
 static int cmd_inspect(int argc, char **argv) {
-    GT_UNUSED(argc);
-    GT_UNUSED(argv);
-    gt_diag(GT_DIAG_ERROR, "inspect: 目标文件解析器尚未实现（B2 提供 COFF/ELF 查看）");
-    return 2;
+    const char *path = NULL;
+    char err[512];
+    int i;
+    for (i = 0; i < argc; i++) {
+        if (argv[i][0] != '-') {
+            path = argv[i];
+            break;
+        }
+    }
+    if (!path) {
+        gt_diag(GT_DIAG_ERROR, "inspect: 缺少文件。用法: gtc inspect <obj|exe>");
+        return 2;
+    }
+    err[0] = '\0';
+    if (gt_inspect_file(path, stdout, err, sizeof(err)) != 0) {
+        gt_diag(GT_DIAG_ERROR, "inspect: %s", err[0] ? err : "解析失败");
+        return 1;
+    }
+    return 0;
+}
+
+static const char *output_kind(const char *target) {
+    const GtAbi *abi = gt_abi_for_target(target ? target : gt_platform()->host_target);
+    bool linux = (abi->kind == GT_ABI_SYSV64 || abi->kind == GT_ABI_SYSV32);
+    if (abi->bits == 32) return linux ? "静态 ELF32" : "PE32";
+    return linux ? "静态 ELF64" : "PE32+";
+}
+
+static int cmd_link(int argc, char **argv) {
+    const char *inputs[64];
+    int ninputs = 0;
+    const char *out = NULL;
+    const char *target = NULL;
+    const char *entry = "main";
+    char err[1024];
+    GtObject *obj;
+    const GtAbi *abi;
+    bool is_linux;
+    int i, rc;
+
+    for (i = 0; i < argc; i++) {
+        if (strcmp(argv[i], "-o") == 0 && i + 1 < argc) {
+            out = argv[++i];
+        } else if (strncmp(argv[i], "--target=", 9) == 0) {
+            target = argv[i] + 9;
+        } else if (strncmp(argv[i], "--entry=", 8) == 0) {
+            entry = argv[i] + 8;
+        } else if (argv[i][0] != '-' && ninputs < (int)(sizeof(inputs) / sizeof(inputs[0]))) {
+            inputs[ninputs++] = argv[i];
+        }
+    }
+    if (ninputs == 0 || !out) {
+        gt_diag(GT_DIAG_ERROR, "link: 用法: gtc link <a.o> [b.o ...] -o <out> [--target=<id>] [--entry=<sym>]");
+        return 2;
+    }
+    err[0] = '\0';
+    obj = gt_obj_read(inputs[0], err, sizeof(err));
+    if (!obj) {
+        gt_diag(GT_DIAG_ERROR, "link: %s", err[0] ? err : "无法读取目标文件");
+        return 1;
+    }
+    for (i = 1; i < ninputs; i++) {
+        GtObject *src = gt_obj_read(inputs[i], err, sizeof(err));
+        if (!src) {
+            gt_diag(GT_DIAG_ERROR, "link: %s", err[0] ? err : "无法读取目标文件");
+            gt_obj_free(obj);
+            return 1;
+        }
+        if (gt_obj_merge(obj, src, err, sizeof(err)) != 0) {
+            gt_diag(GT_DIAG_ERROR, "link: 合并失败: %s", err[0] ? err : "?");
+            gt_obj_free(src);
+            gt_obj_free(obj);
+            return 1;
+        }
+        gt_obj_free(src);
+    }
+
+    abi = gt_abi_for_target(target ? target : gt_platform()->host_target);
+    is_linux = (abi->kind == GT_ABI_SYSV64 || abi->kind == GT_ABI_SYSV32);
+    if (abi->bits == 32) {
+        rc = is_linux ? gt_elf_link32(obj, out, entry, err, sizeof(err))
+                      : gt_pe_link32(obj, out, entry, err, sizeof(err));
+    } else {
+        rc = is_linux ? gt_elf_link(obj, out, entry, err, sizeof(err))
+                      : gt_pe_link(obj, out, entry, err, sizeof(err));
+    }
+    gt_obj_free(obj);
+    if (rc != 0) {
+        gt_diag(GT_DIAG_ERROR, "link: 链接失败: %s", err[0] ? err : "?");
+        return 1;
+    }
+    printf("gtc: %s 已生成（%s，入口 %s，%d 个输入）\n", out, output_kind(target), entry, ninputs);
+    return 0;
 }
 
 static int cmd_demo(int argc, char **argv) {
@@ -158,22 +308,19 @@ static int cmd_demo(int argc, char **argv) {
             gt_diag(GT_DIAG_ERROR, "demo: 生成失败\n%s", err[0] ? err : "(no diagnostics)");
             return 1;
         }
-        printf("gtc: %s 已生成（LIR → isel/regalloc → %s，退出码应为 42）\n", out,
-               (target && strstr(target, "linux")) ? "静态 ELF64" : "PE32+");
+        printf("gtc: %s 已生成（LIR → isel/regalloc → %s，退出码应为 42）\n", out, output_kind(target));
     } else {
         if (gt_demo_cinterop(target, cobj, out, err, sizeof(err)) != 0) {
             gt_diag(GT_DIAG_ERROR, "demo: 生成失败\n%s", err[0] ? err : "(no diagnostics)");
             return 1;
         }
-        printf("gtc: %s 已生成（C 互操作 → %s，退出码应为 42）\n", out,
-               (target && strstr(target, "linux")) ? "静态 ELF64" : "PE32+");
+        printf("gtc: %s 已生成（C 互操作 → %s，退出码应为 42）\n", out, output_kind(target));
     }
     return 0;
 }
 
-int main(int argc, char **argv) {
+static int gt_run(int argc, char **argv) {
     const char *cmd;
-    gt_out_init();
     if (argc < 2) {
         gt_platform_print_help(stdout);
         return 0;
@@ -191,10 +338,26 @@ int main(int argc, char **argv) {
     if (strcmp(cmd, "doctor") == 0) return cmd_doctor();
     if (strcmp(cmd, "cc") == 0) return cmd_cc(argc - 2, argv + 2);
     if (strcmp(cmd, "build") == 0) return cmd_build(argc - 2, argv + 2);
+    if (strcmp(cmd, "check") == 0) return cmd_check(argc - 2, argv + 2);
     if (strcmp(cmd, "inspect") == 0) return cmd_inspect(argc - 2, argv + 2);
+    if (strcmp(cmd, "link") == 0) return cmd_link(argc - 2, argv + 2);
     if (strcmp(cmd, "demo") == 0) return cmd_demo(argc - 2, argv + 2);
 
     gt_diag(GT_DIAG_ERROR, "未知命令: %s", cmd);
     gt_platform_print_help(stderr);
     return 2;
+}
+
+int main(int argc, char **argv) {
+    double t0, age;
+    int rc;
+    gt_out_init();
+    t0 = gt_now_ms();
+    age = gt_process_age_ms();
+    rc = gt_run(argc, argv);
+    if (getenv("GT_TRACE")) {
+        fprintf(stderr, "[gtc trace] 进程创建→当前≈%.1f ms, 本进程代码耗时 %.1f ms, rc=%d\n", age,
+                gt_now_ms() - t0, rc);
+    }
+    return rc;
 }

@@ -13,7 +13,11 @@ typedef enum GtSecFlags {
 
 typedef enum GtSymKind { GT_SYM_LOCAL = 0, GT_SYM_GLOBAL = 1, GT_SYM_IMPORT = 2 } GtSymKind;
 
-typedef enum GtRelocKind { GT_RELOC_REL32 = 0, GT_RELOC_ABS64 = 1 } GtRelocKind;
+typedef enum GtRelocKind {
+    GT_RELOC_REL32 = 0,
+    GT_RELOC_ABS64 = 1,
+    GT_RELOC_ABS32 = 2
+} GtRelocKind;
 
 typedef struct GtSection {
     char name[16];
@@ -60,7 +64,9 @@ uint32_t gt_obj_add_reloc(GtObject *o, uint32_t sec, uint32_t off, GtRelocKind k
 const GtSymbol *gt_obj_find_symbol(const GtObject *o, const char *name);
 
 int gt_obj_write_coff(const GtObject *o, const char *path, char *err, size_t errcap);
+int gt_obj_write_coff32(const GtObject *o, const char *path, char *err, size_t errcap);
 int gt_obj_write_elf(const GtObject *o, const char *path, char *err, size_t errcap);
+int gt_obj_write_elf32(const GtObject *o, const char *path, char *err, size_t errcap);
 
 /* 读取 COFF/ELF64 目标文件到统一对象模型（按魔数自动识别） */
 GtObject *gt_obj_read(const char *path, char *err, size_t errcap);
@@ -68,7 +74,12 @@ GtObject *gt_obj_read(const char *path, char *err, size_t errcap);
 int gt_obj_merge(GtObject *dst, const GtObject *src, char *err, size_t errcap);
 
 int gt_pe_link(const GtObject *o, const char *path, const char *entry, char *err, size_t errcap);
+int gt_pe_link32(const GtObject *o, const char *path, const char *entry, char *err, size_t errcap);
 int gt_elf_link(const GtObject *o, const char *path, const char *entry, char *err, size_t errcap);
+int gt_elf_link32(const GtObject *o, const char *path, const char *entry, char *err, size_t errcap);
+
+/* 自制查看器：COFF/ELF 目标文件以及 PE/ELF 可执行文件 */
+int gt_inspect_file(const char *path, FILE *out, char *err, size_t errcap);
 
 /* B2 冒烟：用编码器生成 Windows x64 hello 程序并链接成 PE32+ */
 int gt_demo_hello_pe(const char *out_path, char *err, size_t errcap);

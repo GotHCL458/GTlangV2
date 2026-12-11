@@ -21,6 +21,13 @@ echo "[test] gtc doctor"
 doctor_out="$("./build/gtc${EXE}" doctor)"
 echo "$doctor_out"
 
+echo "[test] frontend check"
+"./build/gtc${EXE}" check tests/gt/demo.gt
+if "./build/gtc${EXE}" check tests/gt/bad_syntax.gt >/dev/null 2>&1; then
+  echo "[test] FAIL: bad_syntax.gt 应当报错" >&2
+  exit 1
+fi
+
 echo "[test] embedded tcc assertion"
 if [[ -f vendor/tinycc/libtcc.a ]]; then
   grep -q "TinyCC" <<<"$doctor_out" || { echo "[test] FAIL: embedded tcc expected but not reported" >&2; exit 1; }

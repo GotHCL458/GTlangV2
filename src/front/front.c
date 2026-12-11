@@ -1,0 +1,93 @@
+#include "gt_front.h"
+
+#include "gt_abi.h"
+#include "gt_codegen.h"
+#include "gt_diag.h"
+#include "gt_ir.h"
+#include "gt_obj.h"
+#include "gt_platform.h"
+
+static void free_funcs(GtFunc **funcs, uint32_t n) {
+    uint32_t i;
+    if (!funcs) return;
+    for (i = 0; i < n; i++) gt_func_free(funcs[i]);
+    free(funcs);
+}
+
+static bool has_main(GtFunc **funcs, uint32_t n) {
+    uint32_t i;
+    for (i = 0; i < n; i++) {
+        if (strcmp(funcs[i]->name, "main") == 0) return true;
+    }
+    return false;
+}
+
+int gt_front_check_source(const char *name, const char *src) {
+    int errors = 0;
+    uint32_t n = 0, i;
+    GtFunc **funcs = gt_front_lower_source(name, src, &n, &errors);
+
+    if (!funcs) return errors ? errors : 1;
+    for (i = 0; i < n; i++) {
+        GtVerifyError verr;
+        if (!gt_ir_verify(funcs[i], &verr)) {
+            gt_diag(GT_DIAG_ERROR, "%s: 函数 `%s` 的 LIR 校验失败：%s", name ? name : "<source>", funcs[i]->name,
+                    verr.msg);
+            errors++;
+        }
+    }
+    free_funcs(funcs, n);
+    return errors;
+}
+
+int gt_front_build_source(const char *name, const char *src, const char *target_id, const char *out_path,
+                          char *err, size_t errcap) {
+    int errors = 0;
+    uint32_t n = 0, i;
+    GtFunc **funcs = gt_front_lower_source(name, src, &n, &errors);
+    const GtAbi *abi;
+    bool win, is_linux, bits32;
+    GtObject *obj;
+    const char *entry;
+    int rc;
+
+    if (!funcs) {
+        if (err && errcap) snprintf(err, errcap, "前端错误（%d 个）\n", errors);
+        return -1;
+    }
+    if (!has_main(funcs, n)) {
+        gt_diag(GT_DIAG_ERROR, "%s:1:1: E102: 缺少入口函数 `main`", name ? name : "<source>");
+        free_funcs(funcs, n);
+        if (err && errcap) snprintf(err, errcap, "缺少入口函数 main\n");
+        return -1;
+    }
+    abi = gt_abi_for_target(target_id ? target_id : gt_platform()->host_target);
+    win = (abi->kind == GT_ABI_WIN64 || abi->kind == GT_ABI_WIN32);
+    is_linux = !win;
+    bits32 = (abi->bits == 32);
+    for (i = 0; i < n; i++) funcs[i]->bits = (uint8_t)abi->bits;
+    if (getenv("GT_DUMP_LIR")) {
+        for (i = 0; i < n; i++) gt_ir_dump(funcs[i], stderr);
+    }
+
+    obj = gt_codegen_build((const GtFunc *const *)funcs, n, abi, err, errcap);
+    free_funcs(funcs, n);
+    if (!obj) return -1;
+
+    gt_rt_add_exit(obj, abi);
+    if (win) {
+        gt_rt_add_start(obj, abi, "main");
+        entry = "__gt_start";
+    } else {
+        entry = "main";
+    }
+    if (bits32) {
+        rc = is_linux ? gt_elf_link32(obj, out_path, entry, err, errcap)
+                      : gt_pe_link32(obj, out_path, entry, err, errcap);
+    } else {
+        rc = is_linux ? gt_elf_link(obj, out_path, entry, err, errcap)
+                      : gt_pe_link(obj, out_path, entry, err, errcap);
+    }
+    gt_obj_free(obj);
+    return rc;
+}

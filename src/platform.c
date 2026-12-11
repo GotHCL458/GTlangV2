@@ -12,6 +12,43 @@
 #define GT_HOST_WINDOWS 0
 #endif
 
+#if GT_HOST_WINDOWS
+#include <windows.h>
+#else
+#include <sys/time.h>
+#include <time.h>
+#endif
+
+double gt_now_ms(void) {
+#if GT_HOST_WINDOWS
+    static LARGE_INTEGER freq;
+    LARGE_INTEGER c;
+    if (!freq.QuadPart) QueryPerformanceFrequency(&freq);
+    QueryPerformanceCounter(&c);
+    return (double)c.QuadPart * 1000.0 / (double)freq.QuadPart;
+#else
+    struct timeval tv;
+    gettimeofday(&tv, NULL);
+    return (double)tv.tv_sec * 1000.0 + (double)tv.tv_usec / 1000.0;
+#endif
+}
+
+double gt_process_age_ms(void) {
+#if GT_HOST_WINDOWS
+    FILETIME c, e, k, u, now;
+    ULARGE_INTEGER a, b;
+    GetSystemTimeAsFileTime(&now);
+    if (!GetProcessTimes(GetCurrentProcess(), &c, &e, &k, &u)) return -1.0;
+    a.LowPart = c.dwLowDateTime;
+    a.HighPart = c.dwHighDateTime;
+    b.LowPart = now.dwLowDateTime;
+    b.HighPart = now.dwHighDateTime;
+    return (double)(b.QuadPart - a.QuadPart) / 10000.0;
+#else
+    return -1.0;
+#endif
+}
+
 static const GtPlatform g_platform = {
 #if GT_HOST_WINDOWS
     GT_PLATFORM_WINDOWS, "windows", "x86_64-win64", "PE/COFF", ".exe", '\\'
@@ -42,6 +79,7 @@ void gt_platform_print_help(FILE *out) {
         "命令:\n"
         "  build <src.gt> -o <app.exe>   编译并链接为 PE32+ 可执行文件\n"
         "                                默认目标 x86_64-win64，导入表仅含 kernel32.dll\n"
+        "  check <src.gt>                只做词法/语法/类型/LIR 检查\n"
         "  demo hello [-o hello.exe]     生成 Win64 冒烟程序（验证编码器/COFF/PE 链接器/导入表）\n"
         "  demo isel  [--target=<id>] [-o isel.exe]\n"
         "                                LIR 程序经 isel/regalloc 链接（PE 或静态 ELF），退出码 42\n"
@@ -50,7 +88,8 @@ void gt_platform_print_help(FILE *out) {
         "  cc <file.c> -o <out.exe>      用内嵌改版 TCC 编译 C 源码（调试/互操作）\n"
         "  targets                       列出全部目标（含 32 位 Win32/ELF32）\n"
         "  doctor                        环境自检（工具链、目标、内嵌 TCC）\n"
-        "  inspect <app.exe>             查看 PE 节表/符号/导入/栈映射\n"
+        "  inspect <app.exe>             查看 PE/ELF/COFF 的段表/符号/重定位/导入\n"
+        "  link <a.obj> ... -o <out>     把多个目标文件链接为 PE32/PE32+（--target/--entry）\n"
         "  help | --help                 显示本帮助\n"
         "  --version | -V                显示版本\n"
         "\n"
@@ -73,6 +112,7 @@ void gt_platform_print_help(FILE *out) {
         "命令:\n"
         "  build <src.gt> -o <app>       编译并链接为静态 ELF64（无 libc）\n"
         "                                默认目标 x86_64-linux，入口 _start，直连 syscall\n"
+        "  check <src.gt>                只做词法/语法/类型/LIR 检查\n"
         "  demo hello [-o hello.exe]     生成 Win64 PE 冒烟程序（验证编码器/COFF/PE 链接器）\n"
         "  demo isel  [--target=<id>] [-o isel.exe]\n"
         "                                LIR 程序经 isel/regalloc 链接（PE 或静态 ELF），退出码 42\n"
@@ -81,7 +121,8 @@ void gt_platform_print_help(FILE *out) {
         "  cc <file.c> -o <out>          用内嵌改版 TCC 编译 C 源码（调试/互操作）\n"
         "  targets                       列出全部目标（含 32 位 Win32/ELF32）\n"
         "  doctor                        环境自检（工具链、目标、内嵌 TCC）\n"
-        "  inspect <app>                 查看 ELF 节表/符号/重定位/栈映射\n"
+        "  inspect <app>                 查看 ELF/PE/COFF 的段表/符号/重定位/导入\n"
+        "  link <a.o> ... -o <out>       把多个目标文件链接为静态 ELF32/ELF64（--target/--entry）\n"
         "  help | --help                 显示本帮助\n"
         "  --version | -V                显示版本\n"
         "\n"
@@ -129,6 +170,10 @@ void gt_platform_print_doctor(FILE *out) {
     fprintf(out, "gtc doctor\n");
     fprintf(out, "  version       : %s\n", gt_platform_version_line());
     fprintf(out, "  output enc    : %s（自适配；GT_OUTPUT_ENCODING 可覆盖）\n", gt_out_encoding_name());
+    {
+        double age = gt_process_age_ms();
+        if (age >= 0.0) fprintf(out, "  startup       : 进程创建→当前 %.1f ms（GT_TRACE=1 查看耗时明细）\n", age);
+    }
     fprintf(out, "  host os       : %s\n", g_platform.os_name);
     fprintf(out, "  host target   : %s\n", g_platform.host_target);
     fprintf(out, "  object format : %s\n", g_platform.obj_format);
@@ -142,7 +187,7 @@ void gt_platform_print_doctor(FILE *out) {
     fprintf(out, "  libc          : not required (raw syscalls)\n");
 #endif
     fprintf(out, "  embedded tcc  : %s\n", gt_cc_available() ? gt_cc_version() : "unavailable (build without libtcc)");
-    fprintf(out, "  backend       : self-made x64 encoder (x86 32-bit mode: planned)\n");
-    fprintf(out, "  codegen       : B2（编码器 + COFF 写出 + 自带 PE 链接器 + 导入表）\n");
-    fprintf(out, "  free-standing : supported targets: x86_64-none, i686-none (planned)\n");
+    fprintf(out, "  backend       : self-made x86 encoder (x86-64 + i386)\n");
+    fprintf(out, "  codegen       : B3（isel/regalloc + COFF/ELF 写出 + PE/ELF 链接 + 查看器）\n");
+    fprintf(out, "  free-standing : supported targets: x86_64-none, i686-none\n");
 }

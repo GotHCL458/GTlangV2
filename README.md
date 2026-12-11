@@ -1,8 +1,12 @@
 # GTLang V2
 
-**GTLang V2 is a statically-typed, compiled, expression-oriented programming language built on an LLVM backend, with native Chinese identifiers.**
+**GTLang V2 is a statically-typed, compiled, expression-oriented programming language with native Chinese identifiers.**
+The compiler is self-contained (C99, no third-party dependencies): a self-made x86-64 / i386 encoder,
+register allocator, COFF/ELF writers, PE/ELF linkers, and an embedded patched TinyCC — no LLVM, no
+system `ld`, no libc.
 
-> 🚧 **Work in progress.** This repository is the new home for the next generation of GTLang. Source code, documentation, and the build pipeline will be added as development proceeds.
+> 🚧 **Work in progress.** The self-made backend (x64 + i386, PE/ELF on both hosts) and a GTLang
+> syntax subset frontend are in place.
 
 [中文](README.zh.md) | English
 
@@ -12,10 +16,43 @@
 
 | Item | State |
 | --- | --- |
-| Source code | ⏳ Not yet committed |
-| Design docs | ⏳ Pending |
-| Build & toolchain | ⏳ Pending |
+| Backend (isel/regalloc/encoder/linkers) | ✅ x86_64-win64 / x86_64-linux / i686-win32 / i686-linux |
+| Frontend (lexer/parser/types/LIR) | 🚧 syntax subset (below); unsupported constructs report E00x |
+| Viewer & multi-object linking | ✅ `gtc inspect` / `gtc link` |
+| Embedded TinyCC | ✅ `gtc cc` (Windows/Linux) |
+| Unit tests & dual-platform CI | ✅ `tools/run_tests.sh`, GitHub Actions |
 | License | ✅ MIT |
+
+## Commands
+
+```text
+gtc build <src.gt> -o <out> [--target=<id>]   compile+link to PE32+/PE32 or static ELF64/ELF32
+gtc check <src.gt>                            lexer/parser/type/LIR checks only
+gtc inspect <obj|exe>                         sections/symbols/relocs/imports/phdrs
+gtc link <a.o> ... -o <out> [--entry=<sym>]   link multiple object files
+gtc demo <hello|isel|cinterop>                backend/interop smoke tests
+gtc cc [-c] <file.c> [-o <out>]               compile C via embedded TCC
+gtc targets | doctor | help | --version       environment and target info
+```
+
+## Current syntax subset
+
+- Items: `fn`, `const`, `import` (parsed, not loaded yet); `pub` accepted.
+- Types: `i64`/`int` (integer aliases), `bool`, `void` (`-> !` is void); default return type is `i64`.
+- Variables: `x := v`, `let [mut] x [: T] = v`, `const K = v`, bare assignment auto-declares,
+  compound assignment and `++/--`.
+- Control flow: `if/elif/else`, `while`, `loop [N]`, `for i in a..b`, `break`, `continue`, `return`.
+- Expressions: integer literals (dec/hex/bin/oct, `_` separators), char literals, `true/false`,
+  calls, parentheses, unary `- ! ~`, arithmetic `+ - * / // %`, comparisons, short-circuit
+  `&& ||`, bitwise/shifts, ternary `a if cond else b`, and `if` expressions.
+- Diagnostics: E001 lexical, E002 syntax, E004 unsupported type/literal, E101/E102 undefined,
+  E201/E202/E203/E204/E205 type & mutability, E303 break/continue outside loops.
+
+Not supported yet (clear diagnostics at parse time): strings/floats/structs/enums/traits/impl/match/
+closures/generics/borrows/exceptions/`for x in container`/indexing and field access. The standard
+library and string output (`put`) are the next milestone.
+
+See [docs/GTLang_语法与特性大全.md](docs/GTLang_语法与特性大全.md) for the reference language manual.
 
 The previous generation of the project lives at [GotHCL458/GTlang](https://github.com/GotHCL458/GTlang) and is **no longer maintained**.
 

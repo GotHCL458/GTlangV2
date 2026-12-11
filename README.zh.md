@@ -1,8 +1,10 @@
 # GTLang V2
 
-**GTLang V2 是一门基于 LLVM 后端的静态类型、编译型、表达式导向编程语言，原生支持中文标识符。**
+**GTLang V2 是一门静态类型、编译型、表达式导向的编程语言，原生支持中文标识符。**
+编译器自包含（C99，零第三方依赖）：自制 x86-64 / i386 编码器、寄存器分配、COFF/ELF 写出、
+PE/ELF 链接器与内嵌改版 TinyCC；不依赖 LLVM、系统 ld 或 libc。
 
-> 🚧 **开发中。** 本仓库是下一代 GTLang 的新家。源码、文档与构建流程将随开发进展陆续加入。
+> 🚧 **开发中。** 目前已完成自研后端（x64/32 位、PE/ELF 双端）与 GTLang 语法子集前端。
 
 中文 | [English](README.md)
 
@@ -12,10 +14,40 @@
 
 | 项目 | 状态 |
 | --- | --- |
-| 源代码 | ⏳ 尚未提交 |
-| 设计文档 | ⏳ 待补充 |
-| 构建与工具链 | ⏳ 待补充 |
+| 后端（isel/regalloc/编码器/链接器） | ✅ x86_64-win64 / x86_64-linux / i686-win32 / i686-linux |
+| 前端（词法/语法/类型检查/LIR） | 🚧 语法子集（见下），其余构造给出 E00x 诊断 |
+| 查看器与多目标链接 | ✅ `gtc inspect` / `gtc link` |
+| 内嵌 TinyCC | ✅ `gtc cc`（Windows/Linux） |
+| 单元测试与双端 CI | ✅ `tools/run_tests.sh`、GitHub Actions |
 | 许可证 | ✅ MIT |
+
+## 命令
+
+```text
+gtc build <src.gt> -o <out> [--target=<id>]   编译并链接为 PE32+/PE32 或静态 ELF64/ELF32
+gtc check <src.gt>                            词法/语法/类型/LIR 校验
+gtc inspect <obj|exe>                         查看段/符号/重定位/导入/程序头
+gtc link <a.o> ... -o <out> [--entry=<sym>]   多目标文件链接
+gtc demo <hello|isel|cinterop>                后端/互操作冒烟
+gtc cc [-c] <file.c> [-o <out>]               内嵌 TCC 编译 C
+gtc targets | doctor | help | --version       环境与目标信息
+```
+
+## 当前语法子集
+
+- 顶层：`fn`、`const`、`import`（`import` 目前仅解析不加载）；`pub` 可写。
+- 类型：`i64`/`int`（及整型别名）、`bool`、`void`（`-> !` 等价 void）；函数返回类型缺省为 `i64`。
+- 变量：`x := v`、`let [mut] x [: T] = v`、`const K = v`、裸赋值自动声明、复合赋值与 `++/--`。
+- 控制流：`if/elif/else`、`while`、`loop [N]`、`for i in a..b`、`break`、`continue`、`return`。
+- 表达式：整数字面量（十/十六/二/八进制、`_` 分隔）、字符字面量、`true/false`、调用、括号、
+  一元 `- ! ~`、算术 `+ - * / // %`、比较、逻辑 `&& ||`（短路）、位运算与移位、
+  三元 `a if cond else b`、`if` 表达式。
+- 诊断：E001 词法、E002 语法、E004 暂不支持的类型/字面量、E101/E102 未定义、E201/E202/E203/E204/E205 类型与可变性、E303 循环外 break/continue。
+
+尚未支持（解析阶段给出明确诊断）：字符串/浮点/结构体/枚举/trait/impl/match/闭包/泛型/
+借用/异常/`for x in 容器`/下标与字段访问。标准库与 `put` 字符串输出在下一阶段接入。
+
+更多语义细节见 [docs/GTLang_语法与特性大全.md](docs/GTLang_语法与特性大全.md)（参考实现手册）。
 
 上一代项目位于 [GotHCL458/GTlang](https://github.com/GotHCL458/GTlang)，现已**停止维护**。
 

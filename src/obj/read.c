@@ -1,7 +1,7 @@
 #include "gt_obj.h"
 
-/* 统一对象模型读取器：COFF(x64) 与 ELF64(ET_REL)。用于把内嵌 TCC 编译出的
- * C 目标文件并入自研后端产出的对象，再交给自带链接器。 */
+/* 统一对象模型读取器：COFF(32/64) 与 ELF(32/64, ET_REL)。用于把内嵌 TCC
+ * 编译出的 C 目标文件并入自研后端产出的对象，再交给自带链接器。 */
 
 static uint16_t rd16(const uint8_t *p) { return (uint16_t)(p[0] | (p[1] << 8)); }
 static uint32_t rd32(const uint8_t *p) {
@@ -42,7 +42,7 @@ static uint8_t *read_all(const char *path, long *out_len) {
 
 /* ---------------- COFF ---------------- */
 
-static GtObject *read_coff(const uint8_t *buf, long len, char *err, size_t errcap) {
+static GtObject *read_coff(const uint8_t *buf, long len, uint16_t machine, char *err, size_t errcap) {
     GtObject *o = gt_obj_new();
     uint16_t nsec = rd16(buf + 2);
     uint32_t symptr = rd32(buf + 8);
@@ -94,35 +94,40 @@ static GtObject *read_coff(const uint8_t *buf, long len, char *err, size_t errca
     }
 
     if (nsyms) {
-        uint32_t si;
         sym_names = (char **)gt_xcalloc(nsyms, sizeof(char *));
         for (i = 0; i < nsyms; i++) {
             const uint8_t *sym = buf + symptr + i * 18;
             uint32_t name_off = rd32(sym);
-            const char *nm = (const char *)sym;
-            char tmp[128];
+            char tmp[160];
             if (name_off == 0) {
                 uint32_t off = rd32(sym + 4);
-                if (strtab + 4 + off < (uint32_t)len) nm = (const char *)buf + strtab + 4 + off;
-                else nm = "?";
+                if (strtab + off < (uint32_t)len) snprintf(tmp, sizeof(tmp), "%s", (const char *)buf + strtab + off);
+                else snprintf(tmp, sizeof(tmp), "sym%u", i);
+            } else {
+                memset(tmp, 0, sizeof(tmp));
+                memcpy(tmp, sym, 8);
             }
-            snprintf(tmp, sizeof(tmp), "%s", nm);
             sym_names[i] = gt_xstrdup(tmp);
         }
-        si = 0;
-        while (si < nsyms) {
-            const uint8_t *sym = buf + symptr + si * 18;
+
+        for (i = 0; i < nsyms; i++) {
+            const uint8_t *sym = buf + symptr + i * 18;
             uint32_t value = rd32(sym + 8);
             int16_t secnum = (int16_t)rd16(sym + 12);
             uint8_t storage = sym[16];
             uint8_t naux = sym[17];
-            GtSymKind kind = (storage == 3) ? GT_SYM_LOCAL : GT_SYM_GLOBAL;
-            if (secnum <= 0 || sec_map[secnum - 1] < 0) {
-                gt_obj_add_symbol(o, sym_names[si], GT_SYM_GLOBAL, 0xFFFFFFFFu, value, NULL);
-            } else {
-                gt_obj_add_symbol(o, sym_names[si], kind, (uint32_t)sec_map[secnum - 1], value, NULL);
+            GtSymKind kind = (storage == 2) ? GT_SYM_GLOBAL : GT_SYM_LOCAL;
+            /* 无段的静态符号（调试/文件符号）与匿名符号不进入链接模型 */
+            if (sym_names[i][0] == '\0' || (storage == 3 && secnum == 0)) {
+                i += naux;
+                continue;
             }
-            si += 1u + naux; /* 跳过辅助符号 */
+            if (secnum == -1) {
+                gt_obj_add_symbol(o, sym_names[i], GT_SYM_GLOBAL, 0xFFFFFFFFu, value, NULL);
+            } else if (secnum > 0 && secnum <= (int16_t)nsec && sec_map[secnum - 1] >= 0) {
+                gt_obj_add_symbol(o, sym_names[i], kind, (uint32_t)sec_map[secnum - 1], value, NULL);
+            }
+            i += naux; /* 跳过辅助符号 */
         }
 
         /* 重定位：按节表逐个处理（跳过被过滤的段） */
@@ -131,7 +136,7 @@ static GtObject *read_coff(const uint8_t *buf, long len, char *err, size_t errca
             uint32_t relptr = rd32(sh + 24);
             uint16_t nrel = rd16(sh + 32);
             uint16_t r;
-            if (sec_map[i] < 0) continue;
+            if (sec_map[i] < 0 || relptr == 0) continue;
             for (r = 0; r < nrel; r++) {
                 const uint8_t *rel = buf + relptr + (uint32_t)r * 10;
                 uint32_t off = rd32(rel);
@@ -139,9 +144,22 @@ static GtObject *read_coff(const uint8_t *buf, long len, char *err, size_t errca
                 uint16_t type = rd16(rel + 8);
                 GtRelocKind kind;
                 if (symidx >= nsyms) continue;
-                if (type == 0x0001) kind = GT_RELOC_ABS64;
-                else if (type >= 0x0004 && type <= 0x0009) kind = GT_RELOC_REL32;
-                else {
+                if (machine == 0x014C) {
+                    if (type == 0x0006) kind = GT_RELOC_ABS32;
+                    else if (type == 0x0014) kind = GT_RELOC_REL32;
+                    else if (type == 0x0001) continue; /* I386_ABSOLUTE：空操作 */
+                    else {
+                        if (err && errcap) snprintf(err, errcap, "coff32: 不支持的重定位类型 0x%x\n", type);
+                        for (r = 0; r < nsyms; r++) free(sym_names[r]);
+                        free(sym_names);
+                        gt_obj_free(o);
+                        return NULL;
+                    }
+                } else if (type == 0x0001) {
+                    kind = GT_RELOC_ABS64;
+                } else if (type >= 0x0004 && type <= 0x0009) {
+                    kind = GT_RELOC_REL32;
+                } else {
                     if (err && errcap) snprintf(err, errcap, "coff: 不支持的重定位类型 0x%x\n", type);
                     for (r = 0; r < nsyms; r++) free(sym_names[r]);
                     free(sym_names);
@@ -157,24 +175,26 @@ static GtObject *read_coff(const uint8_t *buf, long len, char *err, size_t errca
     return o;
 }
 
-/* ---------------- ELF64 ---------------- */
+/* ---------------- ELF（32/64 位，ET_REL） ---------------- */
 
 static GtObject *read_elf(const uint8_t *buf, long len, char *err, size_t errcap) {
     GtObject *o = gt_obj_new();
-    uint64_t shoff = rd64(buf + 0x28);
-    uint16_t shentsize = rd16(buf + 0x3A);
-    uint16_t shnum = rd16(buf + 0x3C);
-    uint16_t shstrndx = rd16(buf + 0x3E);
+    bool is64 = buf[4] == 2;
+    uint64_t shoff = is64 ? rd64(buf + 0x28) : rd32(buf + 0x20);
+    uint16_t shentsize = is64 ? rd16(buf + 0x3A) : rd16(buf + 0x2E);
+    uint16_t shnum = is64 ? rd16(buf + 0x3C) : rd16(buf + 0x30);
+    uint16_t shstrndx = is64 ? rd16(buf + 0x3E) : rd16(buf + 0x32);
     const uint8_t *shstr;
     uint32_t *sec_map = NULL;
     uint32_t i;
 
-    if (shoff + (uint64_t)shnum * shentsize > (uint64_t)len || shnum == 0) {
+    if (shentsize == 0 || shoff + (uint64_t)shnum * shentsize > (uint64_t)len || shnum == 0) {
         if (err && errcap) snprintf(err, errcap, "elf: 节表越界\n");
         gt_obj_free(o);
         return NULL;
     }
-    shstr = buf + rd64(buf + shoff + (uint64_t)shstrndx * shentsize + 0x18);
+    shstr = buf + (is64 ? rd64(buf + shoff + (uint64_t)shstrndx * shentsize + 0x18)
+                        : rd32(buf + shoff + (uint64_t)shstrndx * shentsize + 0x10));
     sec_map = (uint32_t *)gt_xcalloc(shnum, sizeof(uint32_t));
     for (i = 0; i < shnum; i++) sec_map[i] = 0xFFFFFFFFu;
 
@@ -182,9 +202,9 @@ static GtObject *read_elf(const uint8_t *buf, long len, char *err, size_t errcap
         const uint8_t *sh = buf + shoff + (uint64_t)i * shentsize;
         uint32_t name_off = rd32(sh);
         uint32_t type = rd32(sh + 4);
-        uint64_t flags = rd64(sh + 8);
-        uint64_t off = rd64(sh + 0x18);
-        uint64_t size = rd64(sh + 0x20);
+        uint64_t flags = is64 ? rd64(sh + 8) : rd32(sh + 8);
+        uint64_t off = is64 ? rd64(sh + 0x18) : rd32(sh + 0x10);
+        uint64_t size = is64 ? rd64(sh + 0x20) : rd32(sh + 0x14);
         const char *name = (const char *)shstr + name_off;
         uint32_t sflags = 0;
         if (type != 1 && type != 8) continue; /* PROGBITS / NOBITS */
@@ -216,23 +236,25 @@ static GtObject *read_elf(const uint8_t *buf, long len, char *err, size_t errcap
             uint32_t type = rd32(sh + 4);
             if (type == 2) {
                 symtab = (int)i;
-                strtab = (int)rd32(sh + 0x28);
+                strtab = (int)(is64 ? rd32(sh + 0x28) : rd32(sh + 0x18));
             }
         }
         if (symtab >= 0 && strtab >= 0) {
             const uint8_t *sh = buf + shoff + (uint64_t)symtab * shentsize;
-            uint64_t off = rd64(sh + 0x18);
-            uint64_t size = rd64(sh + 0x20);
-            const uint8_t *sstr = buf + rd64(buf + shoff + (uint64_t)strtab * shentsize + 0x18);
-            uint32_t n = (uint32_t)(size / 24);
+            uint64_t off = is64 ? rd64(sh + 0x18) : rd32(sh + 0x10);
+            uint64_t size = is64 ? rd64(sh + 0x20) : rd32(sh + 0x14);
+            uint32_t entsize = (uint32_t)(is64 ? 24u : 16u);
+            const uint8_t *ssh = buf + shoff + (uint64_t)strtab * shentsize;
+            const uint8_t *sstr = buf + (is64 ? rd64(ssh + 0x18) : rd32(ssh + 0x10));
+            uint32_t n = (uint32_t)(size / entsize);
             nsyms = n;
             names = (char **)gt_xcalloc(n ? n : 1, sizeof(char *));
             for (i = 0; i < n; i++) {
-                const uint8_t *sym = buf + off + (uint64_t)i * 24;
+                const uint8_t *sym = buf + off + (uint64_t)i * entsize;
                 uint32_t name_off = rd32(sym);
-                uint8_t info = sym[4];
-                uint16_t shndx = rd16(sym + 6);
-                uint64_t value = rd64(sym + 8);
+                uint8_t info = is64 ? sym[4] : sym[12];
+                uint16_t shndx = is64 ? rd16(sym + 6) : rd16(sym + 14);
+                uint64_t value = is64 ? rd64(sym + 8) : rd32(sym + 4);
                 GtSymKind kind = ((info >> 4) == 0) ? GT_SYM_LOCAL : GT_SYM_GLOBAL;
                 const char *nm = (const char *)sstr + name_off;
                 char tmp[160];
@@ -251,44 +273,70 @@ static GtObject *read_elf(const uint8_t *buf, long len, char *err, size_t errcap
                 }
             }
         }
-        /* 重定位（.rela.*） */
+        /* 重定位（.rela.* / .rel.*） */
         for (i = 1; i < shnum; i++) {
             const uint8_t *sh = buf + shoff + (uint64_t)i * shentsize;
             uint32_t type = rd32(sh + 4);
             uint64_t off, size;
-            uint32_t target = rd32(sh + 0x2C);
-            uint32_t link = rd32(sh + 0x28);
-            uint32_t n, k;
-            if (type != 4) continue;
+            uint32_t target = is64 ? rd32(sh + 0x2C) : rd32(sh + 0x1C);
+            uint32_t n, k, entsize;
+            if (type != 4 && type != 9) continue; /* SHT_RELA / SHT_REL */
             if (target >= shnum || sec_map[target] == 0xFFFFFFFFu) continue;
-            off = rd64(sh + 0x18);
-            size = rd64(sh + 0x20);
-            n = (uint32_t)(size / 24);
+            off = is64 ? rd64(sh + 0x18) : rd32(sh + 0x10);
+            size = is64 ? rd64(sh + 0x20) : rd32(sh + 0x14);
+            if (is64) entsize = (type == 4) ? 24u : 16u;
+            else entsize = (type == 4) ? 12u : 8u;
+            n = (uint32_t)(size / entsize);
             for (k = 0; k < n; k++) {
-                const uint8_t *rel = buf + off + (uint64_t)k * 24;
-                uint64_t r_off = rd64(rel);
-                uint64_t r_info = rd64(rel + 8);
-                int64_t addend = (int64_t)rd64(rel + 16);
-                uint32_t symidx = (uint32_t)(r_info >> 32);
-                uint32_t rtype = (uint32_t)(r_info & 0xFFFFFFFFu);
+                const uint8_t *rel = buf + off + (uint64_t)k * entsize;
+                uint64_t r_off;
+                uint64_t r_info;
+                int64_t addend;
+                uint32_t symidx, rtype;
                 const char *nm;
                 GtRelocKind kind;
-                (void)link;
+                if (is64) {
+                    r_off = rd64(rel);
+                    r_info = rd64(rel + 8);
+                    addend = (type == 4) ? (int64_t)rd64(rel + 16) : 0;
+                    symidx = (uint32_t)(r_info >> 32);
+                    rtype = (uint32_t)(r_info & 0xFFFFFFFFu);
+                } else {
+                    r_off = rd32(rel);
+                    r_info = rd32(rel + 4);
+                    addend = (type == 4) ? (int32_t)rd32(rel + 8) : 0;
+                    symidx = (uint32_t)(r_info >> 8);
+                    rtype = (uint32_t)(r_info & 0xFFu);
+                }
                 if (symidx >= nsyms) continue;
                 nm = names[symidx];
-                if (rtype == 8) {
-                    /* TCC 的 R_X86_64_RELATIVE（.uw_base）：PE 运行时元数据，静态链接时忽略 */
-                    continue;
-                }
-                if (rtype == 1) kind = GT_RELOC_ABS64;
-                else if (rtype == 2 || rtype == 4) kind = GT_RELOC_REL32;
-                else {
-                    if (err && errcap) snprintf(err, errcap, "elf: 不支持的重定位类型 %u（%s）\n", rtype, nm);
-                    for (k = 0; k < nsyms; k++) free(names[k]);
-                    free(names);
-                    free(sec_map);
-                    gt_obj_free(o);
-                    return NULL;
+                if (is64) {
+                    if (rtype == 8) {
+                        /* TCC 的 R_X86_64_RELATIVE（.uw_base）：PE 运行时元数据，静态链接时忽略 */
+                        continue;
+                    }
+                    if (rtype == 1) kind = GT_RELOC_ABS64;
+                    else if (rtype == 2 || rtype == 4) kind = GT_RELOC_REL32;
+                    else {
+                        if (err && errcap) snprintf(err, errcap, "elf: 不支持的重定位类型 %u（%s）\n", rtype, nm);
+                        for (k = 0; k < nsyms; k++) free(names[k]);
+                        free(names);
+                        free(sec_map);
+                        gt_obj_free(o);
+                        return NULL;
+                    }
+                } else {
+                    if (rtype == 0) continue; /* R_386_NONE */
+                    if (rtype == 1) kind = GT_RELOC_ABS32;
+                    else if (rtype == 2) kind = GT_RELOC_REL32;
+                    else {
+                        if (err && errcap) snprintf(err, errcap, "elf32: 不支持的重定位类型 %u（%s）\n", rtype, nm);
+                        for (k = 0; k < nsyms; k++) free(names[k]);
+                        free(names);
+                        free(sec_map);
+                        gt_obj_free(o);
+                        return NULL;
+                    }
                 }
                 gt_obj_add_reloc(o, sec_map[target], (uint32_t)r_off, kind, nm, (int32_t)addend);
             }
@@ -314,9 +362,15 @@ GtObject *gt_obj_read(const char *path, char *err, size_t errcap) {
         return NULL;
     }
     if (len > 64 && buf[0] == 0x7F && buf[1] == 'E' && buf[2] == 'L' && buf[3] == 'F') {
-        o = read_elf(buf, len, err, errcap);
-    } else if (len > 20 && rd16(buf) == 0x8664) {
-        o = read_coff(buf, len, err, errcap);
+        if (buf[4] != 1 && buf[4] != 2) {
+            if (err && errcap) snprintf(err, errcap, "obj: 不支持的 ELF 类别 %u\n", buf[4]);
+        } else {
+            o = read_elf(buf, len, err, errcap);
+        }
+    } else if (len > 20 && (rd16(buf) == 0x8664 || rd16(buf) == 0x014C)) {
+        o = read_coff(buf, len, rd16(buf), err, errcap);
+    } else if (len > 2 && buf[0] == 'M' && buf[1] == 'Z') {
+        if (err && errcap) snprintf(err, errcap, "obj: 这是可执行文件，请用 gtc inspect 查看 %s\n", path);
     } else {
         if (err && errcap) snprintf(err, errcap, "obj: 未知目标文件格式 %s\n", path);
     }

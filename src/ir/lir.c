@@ -5,7 +5,7 @@
 static const char *const k_op_names[GT_OP__COUNT] = {
     "nop",   "mov",  "add", "sub",  "mul",   "div",  "mod", "and", "or", "xor", "not", "neg", "shl",
     "shr",   "sar",  "cmp", "test", "lea",   "load", "store", "jmp", "jcc", "call", "ret", "safepoint",
-    "trap",
+    "trap",  "arg",
 };
 
 const char *gt_op_name(GtOp op) {
@@ -36,6 +36,7 @@ bool gt_op_defines_first(GtOp op) {
     case GT_OP_LEA:
     case GT_OP_LOAD:
     case GT_OP_CALL:
+    case GT_OP_ARG:
         return true;
     default:
         return false;
@@ -104,10 +105,26 @@ void gt_func_free(GtFunc *f) {
     if (!f) return;
     for (i = 0; i < f->nmaps; i++) free(f->maps[i].slots);
     free(f->maps);
+    for (i = 0; i < f->nsyms; i++) free(f->syms[i]);
+    free(f->syms);
     free((void *)f->name);
     free(f->blocks);
     free(f->insts);
     free(f);
+}
+
+const char *gt_func_intern(GtFunc *f, const char *sym) {
+    uint32_t i;
+    if (!f || !sym) return "";
+    for (i = 0; i < f->nsyms; i++) {
+        if (strcmp(f->syms[i], sym) == 0) return f->syms[i];
+    }
+    if (f->nsyms == f->syms_cap) {
+        f->syms_cap = f->syms_cap ? f->syms_cap * 2 : 4;
+        f->syms = (char **)gt_xrealloc(f->syms, f->syms_cap * sizeof(char *));
+    }
+    f->syms[f->nsyms] = gt_xstrdup(sym);
+    return f->syms[f->nsyms++];
 }
 
 uint32_t gt_block_new(GtFunc *f) {
@@ -129,7 +146,7 @@ uint32_t gt_block_new(GtFunc *f) {
 uint32_t gt_inst_new(GtFunc *f, uint32_t block, GtOp op, const GtOperand *ops, uint32_t nops) {
     uint32_t idx;
     GtInst *ins;
-    if (nops > 4) nops = 4;
+    if (nops > 8) nops = 8;
     if (f->ninsts == f->insts_cap) {
         f->insts_cap = f->insts_cap ? f->insts_cap * 2 : 32;
         f->insts = (GtInst *)gt_xrealloc(f->insts, f->insts_cap * sizeof(GtInst));

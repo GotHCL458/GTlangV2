@@ -39,6 +39,24 @@ jobs:
           test "$rc" -eq 42
           ./build/gtc demo isel --target=x86_64-win64 -o /tmp/isel-win.exe
           file /tmp/isel-win.exe | grep -q "PE32+"
+      - name: 前端编译与原生运行（x86_64-linux / i686-linux）
+        run: |
+          ./build/gtc check tests/gt/demo.gt
+          ./build/gtc build tests/gt/demo.gt --target=x86_64-linux -o /tmp/gt-demo64
+          set +e
+          /tmp/gt-demo64
+          rc=$?
+          set -e
+          echo "front64 exit: $rc"
+          test "$rc" -eq 42
+          ./build/gtc build tests/gt/demo.gt --target=i686-linux -o /tmp/gt-demo32
+          file /tmp/gt-demo32 | grep -q "ELF 32-bit"
+          set +e
+          /tmp/gt-demo32
+          rc=$?
+          set -e
+          echo "front32 exit: $rc"
+          test "$rc" -eq 42
       - name: C 互操作（内嵌 TCC 目标文件 + LIR，原生运行）
         run: |
           printf 'int gt_add(int a,int b){return a+b;}\n' > /tmp/gtadd.c
@@ -99,6 +117,25 @@ jobs:
           test "$rc" -eq 42
           ./build/gtc.exe demo isel --target=x86_64-linux -o isel.elf
           file isel.elf | grep -q "ELF 64-bit"
+      - name: 前端编译与原生运行（PE32+ / PE32）
+        shell: bash
+        run: |
+          ./build/gtc.exe check tests/gt/demo.gt
+          ./build/gtc.exe build tests/gt/demo.gt --target=x86_64-win64 -o front64.exe
+          set +e
+          ./front64.exe
+          rc=$?
+          set -e
+          echo "front64 exit: $rc"
+          test "$rc" -eq 42
+          ./build/gtc.exe build tests/gt/demo.gt --target=i686-win32 -o front32.exe
+          file front32.exe | grep -q "PE32 executable"
+          set +e
+          ./front32.exe
+          rc=$?
+          set -e
+          echo "front32 exit: $rc"
+          test "$rc" -eq 42
       - name: C 互操作（内嵌 TCC/COFF + LIR，原生运行）
         shell: bash
         run: |
