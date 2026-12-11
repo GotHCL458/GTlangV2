@@ -26,6 +26,11 @@ build_win() {
 #define TCC_VERSION "0.9.28"
 #define CONFIG_TCCDIR "C:/gtc/tcc"
 EOF
+  # 生成内嵌预定义头（tccdefs_.h），否则运行时需要 tccdefs.h 文件
+  if [[ ! -f tccdefs_.h ]]; then
+    gcc -DC2STR conftest.c -o c2str.exe
+    ./c2str.exe include/tccdefs.h tccdefs_.h
+  fi
   gcc -O2 -I. -DTCC_TARGET_X86_64 -DTCC_TARGET_PE -DONE_SOURCE=1 \
       -c libtcc.c -o libtcc_pe.o
   ar rcs libtcc.a libtcc_pe.o
