@@ -22,8 +22,12 @@ build_unix() {
 build_win() {
   cd "$TCC_SRC"
   # 直接以 PE 目标编译单文件版 libtcc，避免 MSYS 下 configure 把目标误判为 Linux（产出 ELF 而非 COFF）
-  gcc -O2 -I. -Iinclude -DTCC_TARGET_X86_64 -DTCC_TARGET_PE -DTCC_VERSION='"0.9.28"' \
-      -DONE_SOURCE=1 -c libtcc.c -o libtcc_pe.o
+  cat > config.h <<'EOF'
+#define TCC_VERSION "0.9.28"
+#define CONFIG_TCCDIR "C:/gtc/tcc"
+EOF
+  gcc -O2 -I. -Iinclude -DTCC_TARGET_X86_64 -DTCC_TARGET_PE -DONE_SOURCE=1 \
+      -c libtcc.c -o libtcc_pe.o
   ar rcs libtcc.a libtcc_pe.o
   echo "[tcc] libtcc.a (PE target): $TCC_SRC/libtcc.a"
 }
