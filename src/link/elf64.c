@@ -30,6 +30,7 @@ int gt_elf_link(const GtObject *o, const char *path, const char *entry, char *er
     uint32_t rx_base, rw_base, rw_file_off;
     int first_text = -1, entry_sec = -1;
     uint32_t entry_off = 0, call_disp_off = 0, entry_addr;
+    uint32_t start_off = 0;
     uint32_t nphdr;
     GtBuf *file = NULL;
     FILE *f = NULL;
@@ -56,6 +57,7 @@ int gt_elf_link(const GtObject *o, const char *path, const char *entry, char *er
     /* _start：call <entry>; mov edi,eax; mov eax,60; syscall; ud2 */
     {
         GtBuf *tb = buf[first_text];
+        start_off = (uint32_t)tb->len; /* _start 追加在段尾，入口指向这里 */
         gt_x64_call_rel32(tb, 0);
         call_disp_off = (uint32_t)tb->len - 4;
         gt_x64_mov_rr(tb, GT_X64_MODE_32, GT_RAX, GT_RDI);
@@ -152,7 +154,7 @@ int gt_elf_link(const GtObject *o, const char *path, const char *entry, char *er
     put_u16(file, 2);
     put_u16(file, 0x3E);
     put_u32(file, 1);
-    put_u64(file, vaddr[first_text]); /* 入口 = 段首的 _start */
+    put_u64(file, vaddr[first_text] + start_off); /* 入口 = .text 段尾的 _start */
     put_u64(file, 64);
     put_u64(file, 0);
     put_u32(file, 0);
@@ -243,6 +245,7 @@ int gt_elf_link32(const GtObject *o, const char *path, const char *entry, char *
     uint32_t rx_base, rw_base, rw_file_off;
     int first_text = -1;
     uint32_t entry_off = 0, call_disp_off = 0, entry_addr;
+    uint32_t start_off = 0;
     uint32_t nphdr;
     GtBuf *file = NULL;
     FILE *f = NULL;
@@ -269,6 +272,7 @@ int gt_elf_link32(const GtObject *o, const char *path, const char *entry, char *
     /* _start：call <entry>; mov ebx,eax; mov eax,1; int 0x80; ud2 */
     {
         GtBuf *tb = buf[first_text];
+        start_off = (uint32_t)tb->len; /* _start 追加在段尾 */
         gt_x64_call_rel32(tb, 0);
         call_disp_off = (uint32_t)tb->len - 4;
         gt_x64_mov_rr(tb, GT_X64_MODE_32, GT_RBX, GT_RAX);
@@ -364,7 +368,7 @@ int gt_elf_link32(const GtObject *o, const char *path, const char *entry, char *
     put_u16(file, 2);
     put_u16(file, 3); /* EM_386 */
     put_u32(file, 1);
-    put_u32(file, vaddr[first_text]);
+    put_u32(file, vaddr[first_text] + start_off); /* 入口 = .text 段尾的 _start */
     put_u32(file, 52); /* e_phoff */
     put_u32(file, 0);
     put_u32(file, 0);
