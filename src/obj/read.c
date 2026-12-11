@@ -276,7 +276,11 @@ static GtObject *read_elf(const uint8_t *buf, long len, char *err, size_t errcap
                 (void)link;
                 if (symidx >= nsyms) continue;
                 nm = names[symidx];
-                if (rtype == 1 || rtype == 8) kind = GT_RELOC_ABS64; /* 64 / RELATIVE（TCC 的 .uw_base） */
+                if (rtype == 8) {
+                    /* TCC 的 R_X86_64_RELATIVE（.uw_base）：PE 运行时元数据，静态链接时忽略 */
+                    continue;
+                }
+                if (rtype == 1) kind = GT_RELOC_ABS64;
                 else if (rtype == 2 || rtype == 4) kind = GT_RELOC_REL32;
                 else {
                     if (err && errcap) snprintf(err, errcap, "elf: 不支持的重定位类型 %u（%s）\n", rtype, nm);
