@@ -21,12 +21,11 @@ build_unix() {
 
 build_win() {
   cd "$TCC_SRC"
-  # MinGW + Git-Bash：--config-mingw32 让 configure 生成 WIN32 目标（COFF 输出）
-  if [[ ! -f config.mak ]]; then
-    sh ./configure --config-mingw32 --enable-static --prefix="$TCC_SRC/dist" --cc=gcc
-  fi
-  make -f Makefile libtcc.a CC=gcc AR=ar
-  echo "[tcc] libtcc.a: $TCC_SRC/libtcc.a"
+  # 直接以 PE 目标编译单文件版 libtcc，避免 MSYS 下 configure 把目标误判为 Linux（产出 ELF 而非 COFF）
+  gcc -O2 -I. -Iinclude -DTCC_TARGET_X86_64 -DTCC_TARGET_PE -DTCC_VERSION='"0.9.28"' \
+      -DONE_SOURCE=1 -c libtcc.c -o libtcc_pe.o
+  ar rcs libtcc.a libtcc_pe.o
+  echo "[tcc] libtcc.a (PE target): $TCC_SRC/libtcc.a"
 }
 
 case "$(uname -s)" in
