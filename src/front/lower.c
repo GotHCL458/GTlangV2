@@ -35,6 +35,13 @@ typedef struct ConstDef {
     uint8_t ty;
 } ConstDef;
 
+typedef struct StructDef {
+    char *name;
+    uint32_t nfields;
+    char **fnames;
+    uint8_t *ftypes;
+} StructDef;
+
 /* 前向标签修正：循环的 step/end 块要在循环体之后创建（保证代码布局与
  * fallthrough 一致），因此 break/continue/条件跳转先记录待补丁。 */
 typedef struct PLabel {
@@ -63,12 +70,19 @@ typedef struct Lo {
     uint32_t nsig;
     ConstDef *consts;
     uint32_t nconst;
+    StructDef *structs;
+    uint32_t nstructs;
     uint8_t ret_ty;
     uint8_t has_ret_ann;
     int in_func;
 } Lo;
 
-static const char *ty_name(uint8_t t) {
+static const char *ty_name(Lo *lo, uint8_t t) {
+    if (ATY_IS_STRUCT(t)) {
+        uint32_t id = (uint32_t)(t - ATY_STRUCT_BASE);
+        if (lo && id < lo->nstructs) return lo->structs[id].name;
+        return "<结构体>";
+    }
     switch ((AstType)t) {
     case ATY_I64: return "i64";
     case ATY_BOOL: return "bool";
@@ -138,6 +152,45 @@ static void lerr(Lo *lo, uint16_t line, uint16_t col, const char *code, const ch
     va_end(ap);
     gt_diag(GT_DIAG_ERROR, "%s:%u:%u: %s: %s", lo->srcname, (unsigned)line, (unsigned)col, code, msg);
     lo->errors++;
+}
+
+/* ---------------- 结构体表 ---------------- */
+
+static int find_struct_idx(Lo *lo, const char *name) {
+    uint32_t i;
+    for (i = 0; i < lo->nstructs; i++) {
+        if (strcmp(lo->structs[i].name, name) == 0) return (int)i;
+    }
+    return -1;
+}
+
+static StructDef *struct_def_of_ty(Lo *lo, uint8_t ty) {
+    uint32_t id;
+    if (!ATY_IS_STRUCT(ty)) return NULL;
+    id = (uint32_t)(ty - ATY_STRUCT_BASE);
+    if (!lo || id >= lo->nstructs) return NULL;
+    return &lo->structs[id];
+}
+
+static int field_index(const StructDef *sd, const char *name) {
+    uint32_t i;
+    if (!sd) return -1;
+    for (i = 0; i < sd->nfields; i++) {
+        if (strcmp(sd->fnames[i], name) == 0) return (int)i;
+    }
+    return -1;
+}
+
+/* 把 AST 里的类型名解析为类型编码（结构体 → ATY_STRUCT_BASE + 表序号） */
+static uint8_t resolve_type(Lo *lo, uint8_t ty, const char *name, uint16_t line, uint16_t col) {
+    int idx;
+    if (!name) return ty;
+    idx = find_struct_idx(lo, name);
+    if (idx < 0) {
+        lerr(lo, line, col, "E004", "未定义的结构体类型 `%s`", name);
+        return ATY_UNKNOWN;
+    }
+    return (uint8_t)(ATY_STRUCT_BASE + idx);
 }
 
 /* ---------------- LIR 发射 ---------------- */
@@ -498,7 +551,7 @@ static int32_t lower_logic(Lo *lo, AstBinOp op, int32_t a, AstExpr *rhs, uint8_t
         uint8_t rt = ATY_UNKNOWN;
         int32_t r = lower_expr(lo, rhs, &rt);
         if (rt != ATY_BOOL && rt != ATY_UNKNOWN) {
-            lerr(lo, rhs->line, rhs->col, "E201", "逻辑运算符要求 bool，实际是 %s", ty_name(rt));
+            lerr(lo, rhs->line, rhs->col, "E201", "逻辑运算符要求 bool，实际是 %s", ty_name(lo, rt));
         }
         if (r >= 0) emit_move(lo, dst, r);
     }
@@ -555,6 +608,77 @@ static void print_bool(Lo *lo, int32_t v) {
     gb(lo, end_b);
 }
 
+/* -------------------- 结构体 --------------------
+ * 结构体值用一段连续的 vreg 表示：字段 i 存于 base + i。
+ * 变量持有 base；字面量也分配一段连续 vreg，整体赋值按字段逐个 MOV。 */
+
+static int32_t alloc_fields(Lo *lo, uint32_t n) {
+    int32_t base = new_vreg(lo);
+    uint32_t i;
+    for (i = 1; i < n; i++) new_vreg(lo);
+    return base;
+}
+
+static void emit_field_default(Lo *lo, int32_t reg, uint8_t ty) {
+    if (ty == ATY_STR) emit_move(lo, reg, lower_str_lit(lo, ""));
+    else emit_move_imm(lo, reg, 0);
+}
+
+static int32_t lower_struct_lit(Lo *lo, AstExpr *e, uint8_t *ty) {
+    int idx = find_struct_idx(lo, e->u.slit.name);
+    StructDef *sd;
+    int32_t base;
+    uint32_t i;
+    if (idx < 0) {
+        lerr(lo, e->line, e->col, "E102", "未定义的结构体 `%s`", e->u.slit.name);
+        *ty = ATY_UNKNOWN;
+        base = new_vreg(lo);
+        emit_move_imm(lo, base, 0);
+        return base;
+    }
+    sd = &lo->structs[idx];
+    base = alloc_fields(lo, sd->nfields);
+    for (i = 0; i < sd->nfields; i++) emit_field_default(lo, base + (int32_t)i, sd->ftypes[i]);
+    for (i = 0; i < e->u.slit.nfields; i++) {
+        int fi = field_index(sd, e->u.slit.fnames[i]);
+        uint8_t vt = ATY_UNKNOWN;
+        int32_t v;
+        if (fi < 0) {
+            lerr(lo, e->u.slit.vals[i]->line, e->u.slit.vals[i]->col, "E102", "结构体 `%s` 没有字段 `%s`",
+                 sd->name, e->u.slit.fnames[i]);
+            continue;
+        }
+        v = lower_expr(lo, e->u.slit.vals[i], &vt);
+        if (vt != ATY_UNKNOWN && vt != sd->ftypes[fi]) {
+            lerr(lo, e->u.slit.vals[i]->line, e->u.slit.vals[i]->col, "E202", "字段 `%s.%s` 期望 %s，实际是 %s",
+                 sd->name, sd->fnames[fi], ty_name(lo, sd->ftypes[fi]), ty_name(lo, vt));
+            continue;
+        }
+        emit_move(lo, base + (int32_t)fi, v);
+    }
+    *ty = (uint8_t)(ATY_STRUCT_BASE + idx);
+    return base;
+}
+
+/* put(struct)：输出 `Name { f: v, ... }` */
+static void print_struct(Lo *lo, int32_t base, uint8_t ty) {
+    StructDef *sd = struct_def_of_ty(lo, ty);
+    uint32_t i;
+    char buf[256];
+    if (!sd) return;
+    call_void1(lo, "__gt_puts", lower_str_lit(lo, sd->name));
+    call_void1(lo, "__gt_puts", lower_str_lit(lo, " { "));
+    for (i = 0; i < sd->nfields; i++) {
+        if (i) call_void1(lo, "__gt_puts", lower_str_lit(lo, ", "));
+        snprintf(buf, sizeof(buf), "%s: ", sd->fnames[i]);
+        call_void1(lo, "__gt_puts", lower_str_lit(lo, buf));
+        if (sd->ftypes[i] == ATY_STR) call_void1(lo, "__gt_puts", base + (int32_t)i);
+        else if (sd->ftypes[i] == ATY_BOOL) print_bool(lo, base + (int32_t)i);
+        else call_void1(lo, "__gt_puti", base + (int32_t)i);
+    }
+    call_void1(lo, "__gt_puts", lower_str_lit(lo, " }"));
+}
+
 /* put(x) / print(x)：按类型分派到运行时 */
 static int32_t lower_print(Lo *lo, AstExpr *e, int newline, uint8_t *ty) {
     uint32_t i;
@@ -569,9 +693,11 @@ static int32_t lower_print(Lo *lo, AstExpr *e, int newline, uint8_t *ty) {
         else if (at == ATY_BOOL) print_bool(lo, v);
         else if (at == ATY_VOID) {
         } else if (at == ATY_UNKNOWN) {
+        } else if (ATY_IS_STRUCT(at)) {
+            print_struct(lo, v, at);
         } else {
             lerr(lo, e->u.call.args[i]->line, e->u.call.args[i]->col, "E405", "put/print 暂不支持该类型（%s）",
-                 ty_name(at));
+                 ty_name(lo, at));
         }
     }
     if (newline) call_void1(lo, "__gt_puts", lower_str_lit(lo, "\n"));
@@ -627,7 +753,7 @@ static int32_t lower_call(Lo *lo, AstExpr *e, uint8_t *ty) {
         int32_t v = lower_expr(lo, e->u.call.args[i], &at);
         if (i < sig->nparams && at != ATY_UNKNOWN && at != sig->ptypes[i]) {
             lerr(lo, e->u.call.args[i]->line, e->u.call.args[i]->col, "E602", "参数 %u 期望 %s，实际 %s",
-                 (unsigned)(i + 1), ty_name(sig->ptypes[i]), ty_name(at));
+                 (unsigned)(i + 1), ty_name(lo, sig->ptypes[i]), ty_name(lo, at));
         }
         if (v < 0) v = new_vreg(lo);
         ops[2 + i] = gt_op_vreg(v, 8);
@@ -657,7 +783,7 @@ static int32_t lower_if_expr(Lo *lo, AstExpr *e, uint8_t *ty) {
         uint32_t then_b, next_b;
         memset(&next_pl, 0, sizeof(next_pl));
         if (ct != ATY_BOOL && ct != ATY_UNKNOWN) {
-            lerr(lo, br->cond->line, br->cond->col, "E205", "if 条件必须是 bool，实际是 %s", ty_name(ct));
+            lerr(lo, br->cond->line, br->cond->col, "E205", "if 条件必须是 bool，实际是 %s", ty_name(lo, ct));
         }
         then_b = mkblock(lo); /* fallthrough */
         emit_jcc_pending(lo, GT_CC_E, c, &next_pl);
@@ -665,8 +791,15 @@ static int32_t lower_if_expr(Lo *lo, AstExpr *e, uint8_t *ty) {
         {
             uint8_t bt = ATY_UNKNOWN;
             int32_t v = lower_block_value(lo, br->body, br->nbody, &bt);
-            if (v >= 0) emit_move(lo, dst, v);
-            else emit_move_imm(lo, dst, 0);
+            if (ATY_IS_STRUCT(bt)) {
+                lerr(lo, br->cond->line, br->cond->col, "E203", "if 表达式暂不支持结构体结果");
+                bt = ATY_UNKNOWN;
+                emit_move_imm(lo, dst, 0);
+            } else if (v >= 0) {
+                emit_move(lo, dst, v);
+            } else {
+                emit_move_imm(lo, dst, 0);
+            }
             if (!have_ty && bt != ATY_VOID && bt != ATY_UNKNOWN) {
                 val_ty = bt;
                 have_ty = 1;
@@ -685,8 +818,15 @@ static int32_t lower_if_expr(Lo *lo, AstExpr *e, uint8_t *ty) {
         push_scope(lo);
         v = lower_block_value(lo, e->u.ifx.else_body, e->u.ifx.nelse, &bt);
         pop_scope(lo);
-        if (v >= 0) emit_move(lo, dst, v);
-        else emit_move_imm(lo, dst, 0);
+        if (ATY_IS_STRUCT(bt)) {
+            lerr(lo, e->line, e->col, "E203", "if 表达式暂不支持结构体结果");
+            bt = ATY_UNKNOWN;
+            emit_move_imm(lo, dst, 0);
+        } else if (v >= 0) {
+            emit_move(lo, dst, v);
+        } else {
+            emit_move_imm(lo, dst, 0);
+        }
         if (!have_ty && bt != ATY_VOID && bt != ATY_UNKNOWN) {
             val_ty = bt;
             have_ty = 1;
@@ -711,7 +851,7 @@ static int32_t lower_binary(Lo *lo, AstExpr *e, uint8_t *ty) {
 
     if (op == AB_LAND || op == AB_LOR) {
         if (lt != ATY_BOOL && lt != ATY_UNKNOWN) {
-            lerr(lo, e->line, e->col, "E201", "逻辑运算符要求 bool，实际是 %s", ty_name(lt));
+            lerr(lo, e->line, e->col, "E201", "逻辑运算符要求 bool，实际是 %s", ty_name(lo, lt));
         }
         return lower_logic(lo, op, a, e->u.bin.r, ty);
     }
@@ -728,12 +868,22 @@ static int32_t lower_binary(Lo *lo, AstExpr *e, uint8_t *ty) {
                 return d;
             }
         }
+        if (ATY_IS_STRUCT(lt) || ATY_IS_STRUCT(rt)) {
+            lerr(lo, e->line, e->col, "E203", "结构体暂不支持算术/比较运算（%s）",
+                 ty_name(lo, ATY_IS_STRUCT(lt) ? lt : rt));
+            *ty = ATY_UNKNOWN;
+            {
+                int32_t d = new_vreg(lo);
+                emit_move_imm(lo, d, 0);
+                return d;
+            }
+        }
         if (!is_cmp && (lt == ATY_BOOL || rt == ATY_BOOL)) {
-            lerr(lo, e->line, e->col, "E203", "算术/位运算不支持 bool（%s）", ty_name(lt == ATY_BOOL ? lt : rt));
+            lerr(lo, e->line, e->col, "E203", "算术/位运算不支持 bool（%s）", ty_name(lo, lt == ATY_BOOL ? lt : rt));
         }
         if (is_cmp) {
             if (lt != ATY_UNKNOWN && rt != ATY_UNKNOWN && lt != rt) {
-                lerr(lo, e->line, e->col, "E201", "比较两侧类型不一致：%s 与 %s", ty_name(lt), ty_name(rt));
+                lerr(lo, e->line, e->col, "E201", "比较两侧类型不一致：%s 与 %s", ty_name(lo, lt), ty_name(lo, rt));
             }
             *ty = ATY_BOOL;
             return lower_compare(lo, op, a, b);
@@ -766,8 +916,9 @@ static int32_t lower_unary(Lo *lo, AstExpr *e, uint8_t *ty) {
     int32_t v = lower_expr(lo, e->u.un.sub, &st);
     int32_t dst = new_vreg(lo);
     GtOperand ops[2];
-    if (st == ATY_STR) {
-        lerr(lo, e->line, e->col, "E203", "字符串暂不支持一元运算");
+    if (st == ATY_STR || ATY_IS_STRUCT(st)) {
+        lerr(lo, e->line, e->col, "E203", "%s暂不支持一元运算",
+             st == ATY_STR ? "字符串" : "结构体");
         *ty = ATY_UNKNOWN;
         emit_move_imm(lo, dst, 0);
         return dst;
@@ -783,7 +934,7 @@ static int32_t lower_unary(Lo *lo, AstExpr *e, uint8_t *ty) {
         emit(lo, GT_OP_NOT, ops, 2);
         *ty = ATY_I64;
     } else {
-        if (st != ATY_BOOL && st != ATY_UNKNOWN) lerr(lo, e->line, e->col, "E201", "! 要求 bool，实际是 %s", ty_name(st));
+        if (st != ATY_BOOL && st != ATY_UNKNOWN) lerr(lo, e->line, e->col, "E201", "! 要求 bool，实际是 %s", ty_name(lo, st));
         emit(lo, GT_OP_NOT, ops, 2); /* bool 以 0/1 表示，按位取反会得到非 0，需规范化 */
         /* 规范化为 0/1：dst = (dst == 0) ? 1 : 0（真 → fallthrough t_b） */
         {
@@ -807,6 +958,34 @@ static int32_t lower_unary(Lo *lo, AstExpr *e, uint8_t *ty) {
         *ty = ATY_BOOL;
     }
     return dst;
+}
+
+static int32_t lower_field(Lo *lo, AstExpr *e, uint8_t *ty) {
+    uint8_t bt = ATY_UNKNOWN;
+    int32_t base = lower_expr(lo, e->u.field.base, &bt);
+    StructDef *sd = struct_def_of_ty(lo, bt);
+    int fi;
+    if (!sd) {
+        lerr(lo, e->line, e->col, "E203", "字段访问要求结构体，实际是 %s", ty_name(lo, bt));
+        *ty = ATY_UNKNOWN;
+        {
+            int32_t d = new_vreg(lo);
+            emit_move_imm(lo, d, 0);
+            return d;
+        }
+    }
+    fi = field_index(sd, e->u.field.name);
+    if (fi < 0) {
+        lerr(lo, e->line, e->col, "E102", "结构体 `%s` 没有字段 `%s`", sd->name, e->u.field.name);
+        *ty = ATY_UNKNOWN;
+        {
+            int32_t d = new_vreg(lo);
+            emit_move_imm(lo, d, 0);
+            return d;
+        }
+    }
+    *ty = sd->ftypes[fi];
+    return base + (int32_t)fi;
 }
 
 static int32_t lower_expr(Lo *lo, AstExpr *e, uint8_t *out_ty) {
@@ -847,6 +1026,10 @@ static int32_t lower_expr(Lo *lo, AstExpr *e, uint8_t *out_ty) {
         return lower_call(lo, e, out_ty);
     case AX_IF:
         return lower_if_expr(lo, e, out_ty);
+    case AX_FIELD:
+        return lower_field(lo, e, out_ty);
+    case AX_STRUCTLIT:
+        return lower_struct_lit(lo, e, out_ty);
     default:
         *out_ty = ATY_UNKNOWN;
         {
@@ -895,7 +1078,7 @@ static void lower_if_stmt(Lo *lo, AstStmt *s) {
     memset(&else_pl, 0, sizeof(else_pl));
     memset(&end_pl, 0, sizeof(end_pl));
     if (ct != ATY_BOOL && ct != ATY_UNKNOWN) {
-        lerr(lo, s->u.ifs.cond->line, s->u.ifs.cond->col, "E205", "if 条件必须是 bool，实际是 %s", ty_name(ct));
+        lerr(lo, s->u.ifs.cond->line, s->u.ifs.cond->col, "E205", "if 条件必须是 bool，实际是 %s", ty_name(lo, ct));
     }
     then_b = mkblock(lo); /* fallthrough */
     emit_jcc_pending(lo, GT_CC_E, c, &else_pl);
@@ -923,7 +1106,7 @@ static void lower_while(Lo *lo, AstStmt *s) {
     c = lower_expr(lo, s->u.whiles.cond, &ct);
     if (ct != ATY_BOOL && ct != ATY_UNKNOWN) {
         lerr(lo, s->u.whiles.cond->line, s->u.whiles.cond->col, "E205", "while 条件必须是 bool，实际是 %s",
-             ty_name(ct));
+             ty_name(lo, ct));
     }
     level = lo->nloops;
     memset(&lo->pl_brk[level], 0, sizeof(PList));
@@ -1042,10 +1225,82 @@ static void lower_for(Lo *lo, AstStmt *s) {
     pop_scope(lo);
 }
 
+static void lower_field_assign(Lo *lo, AstStmt *s) {
+    Var *v = lookup_var(lo, s->u.assign.name);
+    StructDef *sd;
+    uint8_t ft = ATY_UNKNOWN, vt = ATY_UNKNOWN;
+    int fi;
+    int32_t slot, val;
+    if (!v) {
+        lerr(lo, s->line, s->col, "E101", "未定义的变量 `%s`", s->u.assign.name);
+        return;
+    }
+    sd = struct_def_of_ty(lo, v->ty);
+    if (!sd) {
+        lerr(lo, s->line, s->col, "E203", "字段赋值要求结构体变量 `%s`，实际是 %s", s->u.assign.name,
+             ty_name(lo, v->ty));
+        return;
+    }
+    fi = field_index(sd, s->u.assign.field);
+    if (fi < 0) {
+        lerr(lo, s->line, s->col, "E102", "结构体 `%s` 没有字段 `%s`", sd->name, s->u.assign.field);
+        return;
+    }
+    if (!v->mut) {
+        lerr(lo, s->line, s->col, "E204", "不可变变量 `%s` 不能赋值", s->u.assign.name);
+        return;
+    }
+    slot = v->vreg + (int32_t)fi;
+    ft = sd->ftypes[fi];
+    if (s->u.assign.inc != 0) {
+        int32_t one = new_vreg(lo);
+        int32_t t = new_vreg(lo);
+        if (ft != ATY_I64 && ft != ATY_UNKNOWN) {
+            lerr(lo, s->line, s->col, "E203", "字段 `%s.%s` 不是整数，不能自增/自减", sd->name, sd->fnames[fi]);
+            return;
+        }
+        emit_move_imm(lo, one, 1);
+        emit_bin(lo, s->u.assign.inc == 1 ? GT_OP_ADD : GT_OP_SUB, t, slot, one);
+        emit_move(lo, slot, t);
+        return;
+    }
+    val = lower_expr(lo, s->u.assign.value, &vt);
+    if (vt != ATY_UNKNOWN && vt != ft) {
+        lerr(lo, s->line, s->col, "E202", "字段 `%s.%s` 期望 %s，实际是 %s", sd->name, sd->fnames[fi],
+             ty_name(lo, ft), ty_name(lo, vt));
+        return;
+    }
+    if (s->u.assign.op == GT_TK_ASSIGN) {
+        emit_move(lo, slot, val);
+    } else {
+        GtOp op = GT_OP_ADD;
+        int32_t t;
+        switch ((GtTok)s->u.assign.op) {
+        case GT_TK_PLUSEQ: op = GT_OP_ADD; break;
+        case GT_TK_MINUSEQ: op = GT_OP_SUB; break;
+        case GT_TK_STAREQ: op = GT_OP_MUL; break;
+        case GT_TK_SLASHEQ: op = GT_OP_DIV; break;
+        case GT_TK_PERCENTEQ: op = GT_OP_MOD; break;
+        case GT_TK_AMPEQ: op = GT_OP_AND; break;
+        case GT_TK_PIPEEQ: op = GT_OP_OR; break;
+        case GT_TK_CARETEQ: op = GT_OP_XOR; break;
+        case GT_TK_SHLEQ: op = GT_OP_SHL; break;
+        default: op = GT_OP_SHR; break;
+        }
+        t = new_vreg(lo);
+        emit_bin(lo, op, t, slot, val);
+        emit_move(lo, slot, t);
+    }
+}
+
 static void lower_assign(Lo *lo, AstStmt *s) {
     Var *v = lookup_var(lo, s->u.assign.name);
     uint8_t vt = ATY_UNKNOWN;
     int32_t val;
+    if (s->u.assign.field) {
+        lower_field_assign(lo, s);
+        return;
+    }
     if (s->u.assign.inc != 0) {
         if (!v) {
             lerr(lo, s->line, s->col, "E101", "未定义的变量 `%s`", s->u.assign.name);
@@ -1067,9 +1322,21 @@ static void lower_assign(Lo *lo, AstStmt *s) {
     val = lower_expr(lo, s->u.assign.value, &vt);
     if (!v) {
         /* 裸赋值：未定义时自动声明（文档 5.1） */
-        int32_t nv = new_vreg(lo);
-        emit_move(lo, nv, val);
-        declare_var(lo, s->u.assign.name, nv, vt == ATY_UNKNOWN ? ATY_I64 : vt, 1);
+        if (ATY_IS_STRUCT(vt)) {
+            StructDef *sd = struct_def_of_ty(lo, vt);
+            if (sd) {
+                uint32_t i;
+                int32_t nv = alloc_fields(lo, sd->nfields);
+                for (i = 0; i < sd->nfields; i++) emit_move(lo, nv + (int32_t)i, val + (int32_t)i);
+                declare_var(lo, s->u.assign.name, nv, vt, 1);
+                return;
+            }
+        }
+        {
+            int32_t nv = new_vreg(lo);
+            emit_move(lo, nv, val);
+            declare_var(lo, s->u.assign.name, nv, vt == ATY_UNKNOWN ? ATY_I64 : vt, 1);
+        }
         return;
     }
     if (!v->mut) {
@@ -1077,8 +1344,19 @@ static void lower_assign(Lo *lo, AstStmt *s) {
         return;
     }
     if (s->u.assign.op == GT_TK_ASSIGN) {
+        if (ATY_IS_STRUCT(v->ty)) {
+            StructDef *sd = struct_def_of_ty(lo, v->ty);
+            uint32_t i;
+            if (vt != ATY_UNKNOWN && vt != v->ty) {
+                lerr(lo, s->line, s->col, "E202", "赋值类型不兼容：%s ← %s", ty_name(lo, v->ty), ty_name(lo, vt));
+                return;
+            }
+            if (!sd) return;
+            for (i = 0; i < sd->nfields; i++) emit_move(lo, v->vreg + (int32_t)i, val + (int32_t)i);
+            return;
+        }
         if (v->ty != ATY_UNKNOWN && vt != ATY_UNKNOWN && v->ty != vt) {
-            lerr(lo, s->line, s->col, "E202", "赋值类型不兼容：%s ← %s", ty_name(v->ty), ty_name(vt));
+            lerr(lo, s->line, s->col, "E202", "赋值类型不兼容：%s ← %s", ty_name(lo, v->ty), ty_name(lo, vt));
         }
         emit_move(lo, v->vreg, val);
     } else {
@@ -1104,19 +1382,37 @@ static void lower_assign(Lo *lo, AstStmt *s) {
 
 static void lower_let(Lo *lo, AstStmt *s) {
     uint8_t init_ty = ATY_UNKNOWN;
-    uint8_t decl = s->u.let.has_ty ? s->u.let.ty : ATY_UNKNOWN;
+    uint8_t decl = s->u.let.has_ty
+                       ? resolve_type(lo, s->u.let.ty, s->u.let.tyname, s->line, s->col)
+                       : ATY_UNKNOWN;
     int32_t v = lower_expr(lo, s->u.let.init, &init_ty);
-    int32_t nv = new_vreg(lo);
     uint8_t ty = decl != ATY_UNKNOWN ? decl : (init_ty != ATY_UNKNOWN ? init_ty : ATY_I64);
     if (decl != ATY_UNKNOWN && init_ty != ATY_UNKNOWN && decl != init_ty) {
-        lerr(lo, s->line, s->col, "E202", "变量 `%s` 声明为 %s，初始值是 %s", s->u.let.name, ty_name(decl),
-             ty_name(init_ty));
+        lerr(lo, s->line, s->col, "E202", "变量 `%s` 声明为 %s，初始值是 %s", s->u.let.name, ty_name(lo, decl),
+             ty_name(lo, init_ty));
     }
     if (decl == ATY_VOID || init_ty == ATY_VOID) {
         lerr(lo, s->line, s->col, "E201", "变量 `%s` 不能是 void", s->u.let.name);
     }
-    emit_move(lo, nv, v);
-    declare_var(lo, s->u.let.name, nv, ty, s->u.let.is_const ? 0 : (s->u.let.mut ? 1 : 0));
+    if (ATY_IS_STRUCT(ty)) {
+        StructDef *sd = struct_def_of_ty(lo, ty);
+        if (sd) {
+            uint32_t i;
+            int32_t nv = alloc_fields(lo, sd->nfields);
+            if (init_ty == ty) {
+                for (i = 0; i < sd->nfields; i++) emit_move(lo, nv + (int32_t)i, v + (int32_t)i);
+            } else {
+                for (i = 0; i < sd->nfields; i++) emit_field_default(lo, nv + (int32_t)i, sd->ftypes[i]);
+            }
+            declare_var(lo, s->u.let.name, nv, ty, s->u.let.is_const ? 0 : (s->u.let.mut ? 1 : 0));
+            return;
+        }
+    }
+    {
+        int32_t nv = new_vreg(lo);
+        emit_move(lo, nv, v);
+        declare_var(lo, s->u.let.name, nv, ty, s->u.let.is_const ? 0 : (s->u.let.mut ? 1 : 0));
+    }
 }
 
 static void lower_stmt(Lo *lo, AstStmt *s) {
@@ -1162,7 +1458,8 @@ static void lower_stmt(Lo *lo, AstStmt *s) {
             v = lower_expr(lo, s->u.ret.value, &vt);
             if (lo->has_ret_ann && lo->ret_ty != ATY_VOID && lo->ret_ty != ATY_UNKNOWN && vt != ATY_UNKNOWN &&
                 vt != lo->ret_ty) {
-                lerr(lo, s->line, s->col, "E201", "返回值类型应为 %s，实际是 %s", ty_name(lo->ret_ty), ty_name(vt));
+                lerr(lo, s->line, s->col, "E201", "返回值类型应为 %s，实际是 %s", ty_name(lo, lo->ret_ty),
+                     ty_name(lo, vt));
             }
         }
         emit_ret(lo, v);
@@ -1198,13 +1495,15 @@ static GtFunc *lower_func(Lo *global, AstFunc *af, uint32_t idx) {
     lo.cur_block = gt_block_new(f);
     lo.cur_term = 0;
     lo.nloops = 0;
-    lo.ret_ty = af->has_ret ? af->ret_ty : ATY_I64;
+    lo.ret_ty = af->has_ret ? resolve_type(&lo, af->ret_ty, af->ret_tyname, af->line, 1) : ATY_I64;
     lo.has_ret_ann = af->has_ret;
     lo.in_func = 1;
 
     push_scope(&lo);
     for (i = 0; i < af->nparams; i++) {
-        uint8_t pt = af->params[i].has_ty ? af->params[i].ty : ATY_I64;
+        uint8_t pt = af->params[i].has_ty
+                         ? resolve_type(&lo, af->params[i].ty, af->params[i].tyname, af->params[i].line, 1)
+                         : ATY_I64;
         int32_t v = new_vreg(&lo);
         GtOperand ops[2];
         ops[0] = gt_op_vreg(v, 8);
@@ -1230,6 +1529,49 @@ static GtFunc *lower_func(Lo *global, AstFunc *af, uint32_t idx) {
     return f;
 }
 
+static void collect_structs(Lo *g, const AstProgram *prog) {
+    uint32_t i, k;
+    /* 第一遍：登记所有结构体名，保证字段/签名解析时前向引用可见 */
+    for (i = 0; i < prog->nstructs; i++) {
+        const AstStruct *as = prog->structs[i];
+        StructDef sd;
+        memset(&sd, 0, sizeof(sd));
+        sd.name = gt_xstrdup(as->name);
+        sd.nfields = as->nfields;
+        sd.fnames = (char **)gt_xcalloc(as->nfields ? as->nfields : 1, sizeof(char *));
+        sd.ftypes = (uint8_t *)gt_xcalloc(as->nfields ? as->nfields : 1, 1);
+        for (k = 0; k < as->nfields; k++) sd.fnames[k] = gt_xstrdup(as->fields[k].name);
+        g->structs = (StructDef *)gt_xrealloc(g->structs, sizeof(StructDef) * (g->nstructs + 1));
+        g->structs[g->nstructs++] = sd;
+        for (k = 0; k + 1 < g->nstructs; k++) {
+            if (strcmp(g->structs[k].name, sd.name) == 0) {
+                gt_diag(GT_DIAG_ERROR, "%s:%u:1: E000: 重复定义的结构体 `%s`", g->srcname, (unsigned)as->line,
+                        as->name);
+                g->errors++;
+            }
+        }
+    }
+    /* 第二遍：解析字段类型（字段仅支持 i64/bool/str） */
+    for (i = 0; i < prog->nstructs && i < g->nstructs; i++) {
+        const AstStruct *as = prog->structs[i];
+        for (k = 0; k < as->nfields; k++) {
+            uint8_t ft = resolve_type(g, as->fields[k].ty, as->fields[k].tyname, as->fields[k].line, 1);
+            if (ATY_IS_STRUCT(ft)) {
+                gt_diag(GT_DIAG_ERROR, "%s:%u:1: E004: 字段 `%s.%s` 暂不支持结构体类型（当前仅 i64/bool/str）",
+                        g->srcname, (unsigned)as->fields[k].line, as->name, as->fields[k].name);
+                g->errors++;
+                ft = ATY_I64;
+            } else if (ft == ATY_VOID) {
+                gt_diag(GT_DIAG_ERROR, "%s:%u:1: E201: 字段 `%s.%s` 不能是 void", g->srcname,
+                        (unsigned)as->fields[k].line, as->name, as->fields[k].name);
+                g->errors++;
+                ft = ATY_I64;
+            }
+            g->structs[i].ftypes[k] = ft;
+        }
+    }
+}
+
 static void collect_sigs(Lo *g, const AstProgram *prog) {
     uint32_t i, k;
     for (i = 0; i < prog->nfuncs; i++) {
@@ -1238,10 +1580,26 @@ static void collect_sigs(Lo *g, const AstProgram *prog) {
         uint32_t dup;
         memset(&sig, 0, sizeof(sig));
         sig.name = gt_xstrdup(af->name);
-        sig.ret = af->has_ret ? af->ret_ty : ATY_I64;
+        sig.ret = af->has_ret ? resolve_type(g, af->ret_ty, af->ret_tyname, af->line, 1) : ATY_I64;
+        if (ATY_IS_STRUCT(sig.ret)) {
+            gt_diag(GT_DIAG_ERROR, "%s:%u:1: E601: 暂不支持结构体返回值（`%s`）", g->srcname, (unsigned)af->line,
+                    af->name);
+            g->errors++;
+            sig.ret = ATY_I64;
+        }
         sig.nparams = af->nparams;
         sig.ptypes = (uint8_t *)gt_xcalloc(af->nparams ? af->nparams : 1, 1);
-        for (k = 0; k < af->nparams; k++) sig.ptypes[k] = af->params[k].has_ty ? af->params[k].ty : ATY_I64;
+        for (k = 0; k < af->nparams; k++) {
+            sig.ptypes[k] = af->params[k].has_ty
+                                ? resolve_type(g, af->params[k].ty, af->params[k].tyname, af->params[k].line, 1)
+                                : ATY_I64;
+            if (ATY_IS_STRUCT(sig.ptypes[k])) {
+                gt_diag(GT_DIAG_ERROR, "%s:%u:1: E601: 暂不支持结构体参数（`%s` 的参数 `%s`）", g->srcname,
+                        (unsigned)af->params[k].line, af->name, af->params[k].name);
+                g->errors++;
+                sig.ptypes[k] = ATY_I64;
+            }
+        }
         for (dup = 0; dup < g->nsig; dup++) {
             if (strcmp(g->sigs[dup].name, sig.name) == 0) {
                 gt_diag(GT_DIAG_ERROR, "%s:%u:1: E000: 重复定义的函数 `%s`", g->srcname, (unsigned)af->line,
@@ -1260,22 +1618,30 @@ static void collect_consts(Lo *g, const AstProgram *prog) {
         const AstConst *ac = prog->consts[i];
         int64_t v = 0;
         uint8_t ty = ATY_UNKNOWN;
+        uint8_t decl_ty;
         if (!eval_const(g, ac->init, &v, &ty)) {
             gt_diag(GT_DIAG_ERROR, "%s:%u:1: E206: 常量 `%s` 的初始值不是常量表达式", g->srcname, (unsigned)ac->line,
                     ac->name);
             g->errors++;
             continue;
         }
-        if (ac->has_ty && ac->ty != ty && ac->ty != ATY_UNKNOWN) {
+        decl_ty = ac->has_ty ? resolve_type(g, ac->ty, ac->tyname, ac->line, 1) : ty;
+        if (ATY_IS_STRUCT(decl_ty)) {
+            gt_diag(GT_DIAG_ERROR, "%s:%u:1: E004: 常量不支持结构体类型（`%s`）", g->srcname, (unsigned)ac->line,
+                    ac->name);
+            g->errors++;
+            continue;
+        }
+        if (ac->has_ty && decl_ty != ty && decl_ty != ATY_UNKNOWN) {
             gt_diag(GT_DIAG_ERROR, "%s:%u:1: E202: 常量 `%s` 声明为 %s，实际是 %s", g->srcname, (unsigned)ac->line,
-                    ac->name, ty_name(ac->ty), ty_name(ty));
+                    ac->name, ty_name(g, decl_ty), ty_name(g, ty));
             g->errors++;
             continue;
         }
         g->consts = (ConstDef *)gt_xrealloc(g->consts, sizeof(ConstDef) * (g->nconst + 1));
         g->consts[g->nconst].name = gt_xstrdup(ac->name);
         g->consts[g->nconst].value = v;
-        g->consts[g->nconst].ty = ac->has_ty ? ac->ty : ty;
+        g->consts[g->nconst].ty = ac->has_ty ? decl_ty : ty;
         g->nconst++;
     }
 }
@@ -1289,6 +1655,14 @@ static void free_lo(Lo *g) {
     free(g->sigs);
     for (i = 0; i < g->nconst; i++) free(g->consts[i].name);
     free(g->consts);
+    for (i = 0; i < g->nstructs; i++) {
+        uint32_t k;
+        free(g->structs[i].name);
+        for (k = 0; k < g->structs[i].nfields; k++) free(g->structs[i].fnames[k]);
+        free(g->structs[i].fnames);
+        free(g->structs[i].ftypes);
+    }
+    free(g->structs);
     while (g->nscope > 0) pop_scope(g);
     free(g->scopes);
 }
@@ -1320,6 +1694,7 @@ GtFunc **gt_front_lower_source(const char *name, const char *src, uint32_t *out_
 
     memset(&g, 0, sizeof(g));
     g.srcname = name ? name : "<source>";
+    collect_structs(&g, prog);
     collect_sigs(&g, prog);
     collect_consts(&g, prog);
     if (g.errors == 0) {

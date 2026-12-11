@@ -13,7 +13,37 @@ typedef struct Ps {
     uint32_t i;
     int errors;
     bool failed;
+    /* 预扫描得到的结构体名，用于区分 `Name { ... }` 与普通块 */
+    char **struct_names;
+    uint32_t n_struct_names;
 } Ps;
+
+static char *dup_text(const char *s);
+
+static bool is_struct_name(Ps *p, const char *name) {
+    uint32_t i;
+    for (i = 0; i < p->n_struct_names; i++) {
+        if (strcmp(p->struct_names[i], name) == 0) return true;
+    }
+    return false;
+}
+
+static void remember_struct_name(Ps *p, const char *name) {
+    uint32_t i;
+    for (i = 0; i < p->n_struct_names; i++) {
+        if (strcmp(p->struct_names[i], name) == 0) return;
+    }
+    p->struct_names = (char **)gt_xrealloc(p->struct_names, sizeof(char *) * (p->n_struct_names + 1));
+    p->struct_names[p->n_struct_names++] = dup_text(name);
+}
+
+static void free_struct_names(Ps *p) {
+    uint32_t i;
+    for (i = 0; i < p->n_struct_names; i++) free(p->struct_names[i]);
+    free(p->struct_names);
+    p->struct_names = NULL;
+    p->n_struct_names = 0;
+}
 
 static GtToken *cur(Ps *p) { return &p->t->items[p->i]; }
 static GtToken *peek(Ps *p, uint32_t k) {
@@ -76,6 +106,8 @@ static AstStmt *new_stmt(uint8_t kind, uint16_t line, uint16_t col) {
     return s;
 }
 
+static void free_expr(AstExpr *e);
+
 static void push_stmt(AstStmt ***arr, uint32_t *n, AstStmt *s) {
     *arr = (AstStmt **)gt_xrealloc(*arr, sizeof(AstStmt *) * (*n + 1));
     (*arr)[(*n)++] = s;
@@ -91,13 +123,20 @@ static void push_const(AstProgram *prog, AstConst *c) {
     prog->consts[prog->nconsts++] = c;
 }
 
+static void push_struct(AstProgram *prog, AstStruct *s) {
+    prog->structs = (AstStruct **)gt_xrealloc(prog->structs, sizeof(AstStruct *) * (prog->nstructs + 1));
+    prog->structs[prog->nstructs++] = s;
+}
+
 /* ---------------- 表达式 ---------------- */
 
 static AstExpr *parse_expr(Ps *p, int min_prec);
 static AstExpr *parse_unary(Ps *p);
 
-static AstType parse_type(Ps *p) {
+/* 解析类型：内建类型返回 AstType；未知标识符按结构体名保留到 tyname，降级期再解析 */
+static AstType parse_type(Ps *p, char **out_name) {
     GtToken *t = cur(p);
+    if (out_name) *out_name = NULL;
     if (accept(p, GT_TK_BANG)) return ATY_VOID;
     if (at(p, GT_TK_AMP)) {
         perr_unsupported(p, "借用类型 &T");
@@ -121,10 +160,14 @@ static AstType parse_type(Ps *p) {
     if (strcmp(t->text, "bool") == 0) return ATY_BOOL;
     if (strcmp(t->text, "str") == 0 || strcmp(t->text, "string") == 0) return ATY_STR;
     if (strcmp(t->text, "void") == 0) return ATY_VOID;
-    gt_diag(GT_DIAG_ERROR, "%s:%u:%u: E004: 暂不支持的类型 `%s`（当前仅 i64/int/bool/void）", p->name,
-            (unsigned)t->line, (unsigned)t->col, t->text);
-    p->errors++;
-    p->failed = true;
+    if (strcmp(t->text, "f64") == 0 || strcmp(t->text, "f32") == 0 || strcmp(t->text, "float") == 0) {
+        gt_diag(GT_DIAG_ERROR, "%s:%u:%u: E004: 暂不支持浮点类型 `%s`（当前仅整数）", p->name, (unsigned)t->line,
+                (unsigned)t->col, t->text);
+        p->errors++;
+        p->failed = true;
+        return ATY_OTHER;
+    }
+    if (out_name) *out_name = dup_text(t->text);
     return ATY_OTHER;
 }
 
@@ -323,6 +366,43 @@ static AstExpr *parse_primary(Ps *p) {
     }
 }
 
+static AstExpr *parse_struct_lit(Ps *p, AstExpr *ident) {
+    AstExpr *e = new_expr(AX_STRUCTLIT, ident->line, ident->col);
+    e->u.slit.name = dup_text(ident->u.ident.name);
+    free_expr(ident);
+    if (!expect(p, GT_TK_LBRACE, "{")) return NULL;
+    while (!at(p, GT_TK_RBRACE) && !at(p, GT_TK_EOF)) {
+        char *fname;
+        AstExpr *val;
+        if (!at(p, GT_TK_IDENT)) {
+            perr(p, cur(p), "结构体字面量期望字段名，实际是 %s", gt_tok_name((GtTok)cur(p)->kind));
+            return NULL;
+        }
+        fname = dup_text(cur(p)->text);
+        advance(p);
+        if (!expect(p, GT_TK_COLON, ":")) {
+            free(fname);
+            return NULL;
+        }
+        val = parse_expr(p, 0);
+        if (!val) {
+            free(fname);
+            return NULL;
+        }
+        e->u.slit.fnames = (char **)gt_xrealloc(e->u.slit.fnames, sizeof(char *) * (e->u.slit.nfields + 1));
+        e->u.slit.vals = (AstExpr **)gt_xrealloc(e->u.slit.vals, sizeof(AstExpr *) * (e->u.slit.nfields + 1));
+        e->u.slit.fnames[e->u.slit.nfields] = fname;
+        e->u.slit.vals[e->u.slit.nfields++] = val;
+        if (accept(p, GT_TK_COMMA)) continue;
+        if (at(p, GT_TK_RBRACE)) break;
+        if (cur(p)->starts_line) continue;
+        perr(p, cur(p), "结构体字面量字段之间需要逗号或换行");
+        return NULL;
+    }
+    if (!expect(p, GT_TK_RBRACE, "}")) return NULL;
+    return e;
+}
+
 static AstExpr *parse_postfix(Ps *p) {
     AstExpr *e = parse_primary(p);
     if (!e) return NULL;
@@ -334,12 +414,32 @@ static AstExpr *parse_postfix(Ps *p) {
             if (!e) return NULL;
             continue;
         }
+        if (t->kind == GT_TK_LBRACE && e->kind == AX_IDENT && !t->starts_line &&
+            is_struct_name(p, e->u.ident.name)) {
+            e = parse_struct_lit(p, e);
+            if (!e) return NULL;
+            continue;
+        }
         if (t->kind == GT_TK_LBRACKET) {
             perr_unsupported(p, "下标/切片");
             return NULL;
         }
-        if (t->kind == GT_TK_DOT || t->kind == GT_TK_QUESTIONDOT) {
-            perr_unsupported(p, "成员访问 .");
+        if (t->kind == GT_TK_DOT) {
+            GtToken *dot = advance(p);
+            AstExpr *f;
+            if (!at(p, GT_TK_IDENT)) {
+                perr(p, cur(p), "字段访问期望字段名，实际是 %s", gt_tok_name((GtTok)cur(p)->kind));
+                return NULL;
+            }
+            f = new_expr(AX_FIELD, dot->line, dot->col);
+            f->u.field.base = e;
+            f->u.field.name = dup_text(cur(p)->text);
+            advance(p);
+            e = f;
+            continue;
+        }
+        if (t->kind == GT_TK_QUESTIONDOT) {
+            perr_unsupported(p, "可选链 ?.");
             return NULL;
         }
         if (t->kind == GT_TK_QUESTION) {
@@ -496,7 +596,7 @@ static AstStmt *parse_stmt(Ps *p) {
         s->u.let.name = dup_text(cur(p)->text);
         advance(p);
         if (accept(p, GT_TK_COLON)) {
-            s->u.let.ty = parse_type(p);
+            s->u.let.ty = parse_type(p, &s->u.let.tyname);
             s->u.let.has_ty = 1;
             if (p->failed) return NULL;
         }
@@ -514,7 +614,7 @@ static AstStmt *parse_stmt(Ps *p) {
         s->u.let.name = dup_text(cur(p)->text);
         advance(p);
         if (accept(p, GT_TK_COLON)) {
-            s->u.let.ty = parse_type(p);
+            s->u.let.ty = parse_type(p, &s->u.let.tyname);
             s->u.let.has_ty = 1;
             if (p->failed) return NULL;
         }
@@ -657,12 +757,19 @@ static AstStmt *parse_stmt(Ps *p) {
             op->kind == GT_TK_SHLEQ || op->kind == GT_TK_SHREQ || op->kind == GT_TK_PLUSPLUS ||
             op->kind == GT_TK_MINUSMINUS) {
             AstStmt *s;
-            if (e->kind != AX_IDENT) {
-                perr(p, op, "赋值左侧必须是简单变量（下标/字段赋值暂不支持）");
+            if (e->kind == AX_IDENT) {
+                s = new_stmt(AS_ASSIGN, op->line, op->col);
+                s->u.assign.name = dup_text(e->u.ident.name);
+                free_expr(e);
+            } else if (e->kind == AX_FIELD && e->u.field.base->kind == AX_IDENT) {
+                s = new_stmt(AS_ASSIGN, op->line, op->col);
+                s->u.assign.name = dup_text(e->u.field.base->u.ident.name);
+                s->u.assign.field = dup_text(e->u.field.name);
+                free_expr(e);
+            } else {
+                perr(p, op, "赋值左侧必须是变量或变量字段（下标赋值暂不支持）");
                 return NULL;
             }
-            s = new_stmt(AS_ASSIGN, op->line, op->col);
-            s->u.assign.name = dup_text(e->u.ident.name);
             if (op->kind == GT_TK_PLUSPLUS || op->kind == GT_TK_MINUSMINUS) {
                 s->u.assign.inc = (op->kind == GT_TK_PLUSPLUS) ? 1 : (uint8_t)-1;
                 advance(p);
@@ -719,7 +826,7 @@ static AstFunc *parse_fn(Ps *p) {
         prm.line = cur(p)->line;
         advance(p);
         if (accept(p, GT_TK_COLON)) {
-            prm.ty = parse_type(p);
+            prm.ty = parse_type(p, &prm.tyname);
             prm.has_ty = 1;
             if (p->failed) {
                 free(prm.name);
@@ -744,7 +851,7 @@ static AstFunc *parse_fn(Ps *p) {
         return NULL;
     }
     if (accept(p, GT_TK_ARROW)) {
-        f->ret_ty = parse_type(p);
+        f->ret_ty = parse_type(p, &f->ret_tyname);
         f->has_ret = 1;
         if (p->failed) return NULL;
     }
@@ -762,6 +869,65 @@ static AstFunc *parse_fn(Ps *p) {
     return f;
 }
 
+static AstStruct *parse_struct(Ps *p) {
+    GtToken *kw = advance(p); /* struct */
+    AstStruct *s = (AstStruct *)gt_xcalloc(1, sizeof(AstStruct));
+    s->line = kw->line;
+    if (!at(p, GT_TK_IDENT)) {
+        perr(p, cur(p), "期望结构体名");
+        free(s);
+        return NULL;
+    }
+    s->name = dup_text(cur(p)->text);
+    advance(p);
+    if (at(p, GT_TK_LBRACKET)) {
+        perr_unsupported(p, "泛型结构体");
+        return s;
+    }
+    if (!expect(p, GT_TK_LBRACE, "{")) return s;
+    while (!at(p, GT_TK_RBRACE) && !at(p, GT_TK_EOF)) {
+        AstStructField f;
+        uint32_t k;
+        memset(&f, 0, sizeof(f));
+        if (!at(p, GT_TK_IDENT)) {
+            perr(p, cur(p), "期望字段名，实际是 %s", gt_tok_name((GtTok)cur(p)->kind));
+            return s;
+        }
+        f.name = dup_text(cur(p)->text);
+        f.line = cur(p)->line;
+        f.ty = ATY_I64;
+        advance(p);
+        if (accept(p, GT_TK_COLON)) {
+            f.ty = parse_type(p, &f.tyname);
+            if (p->failed) {
+                free(f.name);
+                free(f.tyname);
+                return s;
+            }
+        }
+        for (k = 0; k < s->nfields; k++) {
+            if (strcmp(s->fields[k].name, f.name) == 0) {
+                perr(p, cur(p), "结构体 `%s` 字段 `%s` 重复定义", s->name, f.name);
+                free(f.name);
+                free(f.tyname);
+                return s;
+            }
+        }
+        s->fields = (AstStructField *)gt_xrealloc(s->fields, sizeof(AstStructField) * (s->nfields + 1));
+        s->fields[s->nfields++] = f;
+        if (accept(p, GT_TK_COMMA)) continue;
+        if (at(p, GT_TK_RBRACE)) break;
+        if (cur(p)->starts_line) continue;
+        perr(p, cur(p), "结构体字段之间需要逗号或换行");
+        return s;
+    }
+    if (!expect(p, GT_TK_RBRACE, "}")) return s;
+    if (s->nfields == 0) {
+        perr(p, kw, "结构体 `%s` 至少要有一个字段", s->name);
+    }
+    return s;
+}
+
 static AstConst *parse_global_const(Ps *p) {
     GtToken *kw = advance(p); /* const */
     AstConst *c = (AstConst *)gt_xcalloc(1, sizeof(AstConst));
@@ -774,7 +940,7 @@ static AstConst *parse_global_const(Ps *p) {
     c->name = dup_text(cur(p)->text);
     advance(p);
     if (accept(p, GT_TK_COLON)) {
-        c->ty = parse_type(p);
+        c->ty = parse_type(p, &c->tyname);
         c->has_ty = 1;
         if (p->failed) return NULL;
     }
@@ -810,6 +976,16 @@ AstProgram *gt_parse_program(const char *name, const GtTokens *toks, int *errors
     p.t = toks;
     if (errors) *errors = 0;
 
+    /* 预扫描顶层结构体名：用于在表达式层区分 `Name { ... }` 与普通块 */
+    {
+        uint32_t i;
+        for (i = 0; i + 1 < toks->count; i++) {
+            if (toks->items[i].kind == GT_TK_STRUCT && toks->items[i + 1].kind == GT_TK_IDENT) {
+                remember_struct_name(&p, toks->items[i + 1].text);
+            }
+        }
+    }
+
     while (!p.failed && !at(&p, GT_TK_EOF)) {
         if (accept(&p, GT_TK_SEMI)) continue;
         if (accept(&p, GT_TK_PUB)) continue;
@@ -828,6 +1004,12 @@ AstProgram *gt_parse_program(const char *name, const GtTokens *toks, int *errors
             push_func(prog, f);
             continue;
         }
+        if (at(&p, GT_TK_STRUCT)) {
+            AstStruct *st = parse_struct(&p);
+            if (!st) break;
+            push_struct(prog, st);
+            continue;
+        }
         if (at(&p, GT_TK_CONST)) {
             AstConst *c = parse_global_const(&p);
             if (!c) break;
@@ -838,15 +1020,16 @@ AstProgram *gt_parse_program(const char *name, const GtTokens *toks, int *errors
             perr_unsupported(&p, "extern 块");
             break;
         }
-        if (at(&p, GT_TK_STRUCT) || at(&p, GT_TK_ENUM) || at(&p, GT_TK_TRAIT) || at(&p, GT_TK_IMPL) ||
-            at(&p, GT_TK_MOD) || at(&p, GT_TK_MATCH)) {
+        if (at(&p, GT_TK_ENUM) || at(&p, GT_TK_TRAIT) || at(&p, GT_TK_IMPL) || at(&p, GT_TK_MOD) ||
+            at(&p, GT_TK_MATCH)) {
             perr_unsupported(&p, "该顶层声明");
             break;
         }
-        perr(&p, cur(&p), "顶层只支持 fn/const/import，实际是 %s", gt_tok_name((GtTok)cur(&p)->kind));
+        perr(&p, cur(&p), "顶层只支持 fn/const/struct/import，实际是 %s", gt_tok_name((GtTok)cur(&p)->kind));
         break;
     }
     if (errors) *errors = p.errors;
+    free_struct_names(&p);
     if (p.failed) {
         gt_ast_program_free(prog);
         return NULL;
@@ -867,10 +1050,12 @@ static void free_body(AstStmt **body, uint32_t n) {
         case AS_LET:
         case AS_CONST:
             free(s->u.let.name);
+            free(s->u.let.tyname);
             free_expr(s->u.let.init);
             break;
         case AS_ASSIGN:
             free(s->u.assign.name);
+            free(s->u.assign.field);
             free_expr(s->u.assign.value);
             break;
         case AS_IF:
@@ -944,6 +1129,22 @@ static void free_expr(AstExpr *e) {
             free_body(e->u.ifx.else_body, e->u.ifx.nelse);
         }
         break;
+    case AX_FIELD:
+        free_expr(e->u.field.base);
+        free(e->u.field.name);
+        break;
+    case AX_STRUCTLIT:
+        {
+            uint32_t i;
+            free(e->u.slit.name);
+            for (i = 0; i < e->u.slit.nfields; i++) {
+                free(e->u.slit.fnames[i]);
+                free_expr(e->u.slit.vals[i]);
+            }
+            free(e->u.slit.fnames);
+            free(e->u.slit.vals);
+        }
+        break;
     default:
         break;
     }
@@ -957,7 +1158,11 @@ void gt_ast_program_free(AstProgram *prog) {
         AstFunc *f = prog->funcs[i];
         uint32_t k;
         free(f->name);
-        for (k = 0; k < f->nparams; k++) free(f->params[k].name);
+        free(f->ret_tyname);
+        for (k = 0; k < f->nparams; k++) {
+            free(f->params[k].name);
+            free(f->params[k].tyname);
+        }
         free(f->params);
         free_body(f->body, f->nbody);
         free(f);
@@ -966,9 +1171,22 @@ void gt_ast_program_free(AstProgram *prog) {
     for (i = 0; i < prog->nconsts; i++) {
         AstConst *c = prog->consts[i];
         free(c->name);
+        free(c->tyname);
         free_expr(c->init);
         free(c);
     }
     free(prog->consts);
+    for (i = 0; i < prog->nstructs; i++) {
+        AstStruct *st = prog->structs[i];
+        uint32_t k;
+        free(st->name);
+        for (k = 0; k < st->nfields; k++) {
+            free(st->fields[k].name);
+            free(st->fields[k].tyname);
+        }
+        free(st->fields);
+        free(st);
+    }
+    free(prog->structs);
     free(prog);
 }

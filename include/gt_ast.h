@@ -134,6 +134,10 @@ typedef enum AstType {
     ATY_OTHER
 } AstType;
 
+/* 结构体类型编码：解析期未知类型名以 tyname 保存，降级期解析为 ATY_STRUCT_BASE + 表序号 */
+#define ATY_STRUCT_BASE 64
+#define ATY_IS_STRUCT(t) ((uint8_t)(t) >= ATY_STRUCT_BASE)
+
 /* ---------------- 表达式 ---------------- */
 
 typedef enum AstExprKind {
@@ -145,6 +149,8 @@ typedef enum AstExprKind {
     AX_CALL,
     AX_IF,
     AX_STR,
+    AX_FIELD,
+    AX_STRUCTLIT,
     AX_ERROR
 } AstExprKind;
 
@@ -210,6 +216,16 @@ typedef struct AstExpr {
             uint32_t nelse;
             uint8_t has_else;
         } ifx;
+        struct {
+            struct AstExpr *base;
+            char *name;
+        } field;
+        struct {
+            char *name;
+            char **fnames;
+            struct AstExpr **vals;
+            uint32_t nfields;
+        } slit;
     } u;
 } AstExpr;
 
@@ -241,11 +257,13 @@ typedef struct AstStmt {
             uint8_t is_const;
             uint8_t ty; /* AstType */
             uint8_t has_ty;
+            char *tyname; /* 非内建类型名（结构体），无则为 NULL */
             struct AstExpr *init;
         } let;
         struct {
             char *name;
-            uint8_t op; /* GT_TK_ASSIGN 或复合赋值 token */
+            char *field; /* 非 NULL 表示 name.field 赋值 */
+            uint8_t op;  /* GT_TK_ASSIGN 或复合赋值 token */
             uint8_t inc; /* 0 / +1 / -1 */
             struct AstExpr *value;
         } assign;
@@ -291,6 +309,7 @@ typedef struct AstParam {
     char *name;
     uint8_t ty;
     uint8_t has_ty;
+    char *tyname;
     uint16_t line;
 } AstParam;
 
@@ -300,6 +319,7 @@ typedef struct AstFunc {
     uint32_t nparams;
     uint8_t ret_ty;
     uint8_t has_ret;
+    char *ret_tyname;
     AstStmt **body;
     uint32_t nbody;
     uint16_t line;
@@ -309,15 +329,32 @@ typedef struct AstConst {
     char *name;
     uint8_t ty;
     uint8_t has_ty;
+    char *tyname;
     AstExpr *init;
     uint16_t line;
 } AstConst;
+
+typedef struct AstStructField {
+    char *name;
+    uint8_t ty;
+    char *tyname;
+    uint16_t line;
+} AstStructField;
+
+typedef struct AstStruct {
+    char *name;
+    AstStructField *fields;
+    uint32_t nfields;
+    uint16_t line;
+} AstStruct;
 
 typedef struct AstProgram {
     AstFunc **funcs;
     uint32_t nfuncs;
     AstConst **consts;
     uint32_t nconsts;
+    AstStruct **structs;
+    uint32_t nstructs;
 } AstProgram;
 
 AstProgram *gt_parse_program(const char *name, const GtTokens *toks, int *errors);

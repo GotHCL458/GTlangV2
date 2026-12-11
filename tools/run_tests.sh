@@ -39,6 +39,17 @@ if [[ "$hello_out" != "$hello_expect" ]]; then
 fi
 rm -f "./build/hello_demo${EXE}"
 
+echo "[test] frontend structs (fields / value copy / put)"
+"./build/gtc${EXE}" build tests/gt/structs.gt -o "./build/structs_demo${EXE}"
+structs_out="$("./build/structs_demo${EXE}")"
+structs_expect="$(printf '7\n12\n3\n100\n用户 { id: 1, name: gt, active: true }\n点 { x: -1, y: 0 }')"
+if [[ "$structs_out" != "$structs_expect" ]]; then
+  echo "[test] FAIL: structs 输出不匹配" >&2
+  printf '%s\n' "$structs_out" >&2
+  exit 1
+fi
+rm -f "./build/structs_demo${EXE}"
+
 echo "[test] embedded tcc assertion"
 if [[ -f vendor/tinycc/libtcc.a ]]; then
   grep -q "TinyCC" <<<"$doctor_out" || { echo "[test] FAIL: embedded tcc expected but not reported" >&2; exit 1; }

@@ -65,6 +65,14 @@ jobs:
           ./build/gtc build tests/gt/hello.gt --target=i686-linux -o /tmp/hello32
           out="$(/tmp/hello32)"
           test "$out" = "$(printf 'hello, gt world!\n40 + 2 = 42\n-123\ntrue\nfalse')"
+      - name: 结构体（Linux 原生输出断言）
+        run: |
+          ./build/gtc build tests/gt/structs.gt --target=x86_64-linux -o /tmp/structs64
+          out="$(/tmp/structs64)"
+          test "$out" = "$(printf '7\n12\n3\n100\n用户 { id: 1, name: gt, active: true }\n点 { x: -1, y: 0 }')"
+          ./build/gtc build tests/gt/structs.gt --target=i686-linux -o /tmp/structs32
+          out="$(/tmp/structs32)"
+          test "$out" = "$(printf '7\n12\n3\n100\n用户 { id: 1, name: gt, active: true }\n点 { x: -1, y: 0 }')"
       - name: C 互操作（内嵌 TCC 目标文件 + LIR，原生运行）
         run: |
           printf 'int gt_add(int a,int b){return a+b;}\n' > /tmp/gtadd.c
@@ -153,6 +161,15 @@ jobs:
           ./build/gtc.exe build tests/gt/hello.gt --target=i686-win32 -o hello32.exe
           out="$(./hello32.exe)"
           test "$out" = "$(printf 'hello, gt world!\n40 + 2 = 42\n-123\ntrue\nfalse')"
+      - name: 结构体（PE32+/PE32 原生输出断言）
+        shell: bash
+        run: |
+          ./build/gtc.exe build tests/gt/structs.gt --target=x86_64-win64 -o structs64.exe
+          out="$(./structs64.exe)"
+          test "$out" = "$(printf '7\n12\n3\n100\n用户 { id: 1, name: gt, active: true }\n点 { x: -1, y: 0 }')"
+          ./build/gtc.exe build tests/gt/structs.gt --target=i686-win32 -o structs32.exe
+          out="$(./structs32.exe)"
+          test "$out" = "$(printf '7\n12\n3\n100\n用户 { id: 1, name: gt, active: true }\n点 { x: -1, y: 0 }')"
       - name: C 互操作（内嵌 TCC/COFF + LIR，原生运行）
         shell: bash
         run: |

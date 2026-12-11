@@ -949,6 +949,16 @@ static void test_front_check(void) {
     CHECK(gt_front_check_source("puti.gt", "fn main() -> i64 { put(42)\n print(true)\n return 0 }\n") == 0);
     CHECK(gt_front_check_source("for.gt",
                                 "fn main() -> i64 { s := 0\n for i in 0..3 { s += i }\n return s }\n") == 0);
+    CHECK(gt_front_check_source("struct.gt",
+                                "struct P { x: int, y: int }\n"
+                                "fn main() -> i64 { p := P { x: 1, y: 2 }\n p.y = 3\n put(p)\n return p.x }\n") == 0);
+    CHECK(gt_front_check_source("structfield.gt",
+                                "struct P { x: int }\nfn main() -> i64 { p := P { y: 1 }\n return 0 }\n") > 0);
+    CHECK(gt_front_check_source("structparam.gt",
+                                "struct P { x: int }\nfn f(p: P) -> i64 { return 0 }\nfn main() -> i64 { return 0 }\n") >
+          0);
+    CHECK(gt_front_check_source("structarith.gt",
+                                "struct P { x: int }\nfn main() -> i64 { p := P { x: 1 }\n return p + 1 }\n") > 0);
 }
 
 static void test_front_build(void) {

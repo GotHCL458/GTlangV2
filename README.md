@@ -37,23 +37,27 @@ gtc targets | doctor | help | --version       environment and target info
 
 ## Current syntax subset
 
-- Items: `fn`, `const`, `import` (parsed, not loaded yet); `pub` accepted.
-- Types: `i64`/`int` (integer aliases), `bool`, `str`/`string`, `void` (`-> !` is void); default return type is `i64`.
+- Items: `fn`, `const`, `struct`, `import` (parsed, not loaded yet); `pub` accepted.
+- Types: `i64`/`int` (integer aliases), `bool`, `str`/`string`, `void` (`-> !` is void), named structs;
+  default return type is `i64`.
 - Variables: `x := v`, `let [mut] x [: T] = v`, `const K = v`, bare assignment auto-declares,
   compound assignment and `++/--`.
 - Control flow: `if/elif/else`, `while`, `loop [N]`, `for i in a..b`, `break`, `continue`, `return`.
 - Expressions: integer literals (dec/hex/bin/oct, `_` separators), string literals (UTF-8 with escapes),
   char literals, `true/false`, calls, parentheses, unary `- ! ~`, arithmetic `+ - * / // %`,
   comparisons, short-circuit `&& ||`, bitwise/shifts, ternary `a if cond else b`, and `if` expressions.
-- Output: `put(x)` prints with newline, `print(x)` without; supports `int`/`bool`/`str`
-  (WriteFile on PE, `write` syscall on ELF).
+- Structs: `struct Name { f: T, ... }` (fields `i64`/`bool`/`str`; type defaults to `i64`),
+  literal `Name { f: v, ... }` with zero/empty defaults, field read/write (`p.x`, `p.x = v`),
+  value-copy assignment and whole-struct output.
+- Output: `put(x)` prints with newline, `print(x)` without; supports `int`/`bool`/`str`/struct
+  (WriteFile on PE, `write` syscall on ELF). Structs print as `Name { f: v, ... }`.
 - Diagnostics: E001 lexical, E002 syntax, E004 unsupported type/literal, E101/E102 undefined,
   E201/E202/E203/E204/E205 type & mutability, E303 break/continue outside loops,
   E405 unsupported put/print argument type.
 
-Not supported yet (clear diagnostics at parse time): floats/structs/enums/traits/impl/match/
-closures/generics/borrows/exceptions/`for x in container`/indexing and field access, string
-operations (concat/compare/`len`).
+Not supported yet (clear diagnostics): floats/enums/traits/impl/match/closures/generics/borrows/
+exceptions/`for x in container`/indexing, struct parameters/returns/arithmetic/compare, struct
+fields of struct type, string operations (concat/compare/`len`).
 
 See [docs/GTLang_语法与特性大全.md](docs/GTLang_语法与特性大全.md) for the reference language manual.
 
