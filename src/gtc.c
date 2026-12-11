@@ -1,6 +1,9 @@
 #include "gt_cc.h"
 #include "gt_codegen.h"
 #include "gt_common.h"
+
+#define GT_IO_ADAPT 1
+#include "gt_encoding.h"
 #include "gt_diag.h"
 #include "gt_ir.h"
 #include "gt_obj.h"
@@ -170,6 +173,7 @@ static int cmd_demo(int argc, char **argv) {
 
 int main(int argc, char **argv) {
     const char *cmd;
+    gt_out_init();
     if (argc < 2) {
         gt_platform_print_help(stdout);
         return 0;

@@ -1,5 +1,8 @@
 #include "gt_platform.h"
 
+#define GT_IO_ADAPT 1
+#include "gt_encoding.h"
+
 #include "gt_cc.h"
 #include "gt_common.h"
 
@@ -125,6 +128,7 @@ void gt_platform_print_targets(FILE *out) {
 void gt_platform_print_doctor(FILE *out) {
     fprintf(out, "gtc doctor\n");
     fprintf(out, "  version       : %s\n", gt_platform_version_line());
+    fprintf(out, "  output enc    : %s（自适配；GT_OUTPUT_ENCODING 可覆盖）\n", gt_out_encoding_name());
     fprintf(out, "  host os       : %s\n", g_platform.os_name);
     fprintf(out, "  host target   : %s\n", g_platform.host_target);
     fprintf(out, "  object format : %s\n", g_platform.obj_format);

@@ -1,5 +1,7 @@
 #include "gt_diag.h"
 
+#include "gt_encoding.h"
+
 #include <stdarg.h>
 #include <stdio.h>
 
@@ -28,15 +30,16 @@ static const char *level_name(GtDiagLevel level) {
 
 void gt_diag(GtDiagLevel level, const char *fmt, ...) {
     va_list ap;
-    fputs("gtc: ", stderr);
-    if (g_color) fputs(level_color(level), stderr);
-    fputs(level_name(level), stderr);
-    if (g_color) fputs("\x1b[0m", stderr);
-    fputs(": ", stderr);
+    char msg[1024];
+    if (!fmt) return;
     va_start(ap, fmt);
-    vfprintf(stderr, fmt, ap);
+    vsnprintf(msg, sizeof(msg), fmt, ap);
     va_end(ap);
-    fputc('\n', stderr);
+    if (g_color) {
+        gt_fprintf(stderr, "gtc: %s%s%s: %s\n", level_color(level), level_name(level), "\x1b[0m", msg);
+    } else {
+        gt_fprintf(stderr, "gtc: %s: %s\n", level_name(level), msg);
+    }
     if (level == GT_DIAG_ERROR) g_errors++;
 }
 

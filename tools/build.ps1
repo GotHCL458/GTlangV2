@@ -9,7 +9,7 @@ $build = Join-Path $root 'build'
 New-Item -ItemType Directory -Force -Path $build | Out-Null
 
 $srcs = @(
-    'src/common.c', 'src/diag.c', 'src/platform.c',
+    'src/common.c', 'src/diag.c', 'src/platform.c', 'src/encoding.c',
     'src/ir/lir.c', 'src/ir/verify.c', 'src/ir/dump.c',
     'src/x64/encode.c', 'src/x64/disasm.c', 'src/x64/stubs.c', 'src/x64/regalloc.c', 'src/x64/isel.c',
     'src/x64/abi.c',

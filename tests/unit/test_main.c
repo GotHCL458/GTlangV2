@@ -1,6 +1,7 @@
 #include "gt_cc.h"
 #include "gt_codegen.h"
 #include "gt_common.h"
+#include "gt_encoding.h"
 #include "gt_ir.h"
 #include "gt_obj.h"
 #include "gt_platform.h"
@@ -643,12 +644,37 @@ static void test_isel_targets(void) {
     }
 }
 
+static void test_encoding(void) {
+    char buf[64];
+    size_t n;
+
+    n = gt_out_convert("utf8", "中文", buf, sizeof(buf));
+    CHECK(n == 6);
+    CHECK(memcmp(buf, "中文", 6) == 0);
+
+    n = gt_out_convert("ascii", "a中b", buf, sizeof(buf));
+    CHECK(n == 3);
+    CHECK(strcmp(buf, "a?b") == 0);
+
+    n = gt_out_convert("gbk", "中", buf, sizeof(buf));
+    CHECK(n == 2);
+    {
+        unsigned char b0 = (unsigned char)buf[0];
+        unsigned char b1 = (unsigned char)buf[1];
+        CHECK(b0 == 0xD6 && b1 == 0xD0);
+    }
+
+    gt_out_init();
+    CHECK(gt_out_encoding_name() != NULL);
+}
+
 int main(void) {
     test_encode_roundtrip();
     test_ir_verify();
     test_ir_dump();
     test_stubs();
     test_platform();
+    test_encoding();
     test_embedded_cc();
     test_pe_build();
     test_regalloc_and_isel();

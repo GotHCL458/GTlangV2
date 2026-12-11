@@ -8,7 +8,7 @@ endif
 EXE ?=
 
 BUILD := build
-SRC_CORE := src/common.c src/diag.c src/platform.c \
+SRC_CORE := src/common.c src/diag.c src/platform.c src/encoding.c \
             src/ir/lir.c src/ir/verify.c src/ir/dump.c \
             src/x64/encode.c src/x64/disasm.c src/x64/stubs.c src/x64/regalloc.c src/x64/isel.c src/x64/abi.c \
             src/obj/obj.c src/obj/coff.c src/obj/elf.c src/obj/read.c src/link/pe.c src/link/elf64.c \
