@@ -58,7 +58,6 @@ static int cmd_doctor(void) {
         printf("  nasm          : 不可用（%s）\n",
                gt_nasm_embedded_ready(err, sizeof(err)) ? "未内嵌" : err);
     }
-    printf("  backend       : LIR → C（内嵌四目标 TCC）→ 自带 PE/ELF 链接器；运行时桩由内嵌 NASM 汇编\n");
     return 0;
 }
 

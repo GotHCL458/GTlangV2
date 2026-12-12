@@ -179,7 +179,6 @@ void gt_platform_print_doctor(FILE *out) {
     fprintf(out, "  libc          : not required (raw syscalls)\n");
 #endif
     fprintf(out, "  embedded tcc  : %s\n", gt_cc_available() ? gt_cc_version() : "unavailable (build without libtcc)");
-    fprintf(out, "  backend       : self-made x86 encoder (x86-64 + i386)\n");
-    fprintf(out, "  codegen       : LIR → C（内嵌四目标 TCC）→ 自带 PE/ELF 链接；运行时桩由内嵌 NASM 汇编\n");
+    fprintf(out, "  backend       : LIR → C（内嵌四目标 TCC）→ 自带 PE/ELF 链接器；无自研编码器\n");
     fprintf(out, "  free-standing : supported targets: x86_64-none, i686-none\n");
 }
