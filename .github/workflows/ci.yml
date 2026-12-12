@@ -166,6 +166,13 @@ jobs:
           test "$(/tmp/opr64)" = "$expect"
           ./build/gtc build tests/gt/operators.gt --target=i686-linux -o /tmp/opr32
           test "$(/tmp/opr32)" = "$expect"
+      - name: 标准库内置（Linux 原生输出断言）
+        run: |
+          expect="$(printf '1.41421\n0.785398\n1.5\n5\n3\n3\n3\n1.5708\n0\n0.785398\n2.71828\n6\n12\n1024\n12\n24\n120\n55\ntrue\nfalse\n10\ncba\nHello\n2\n1\n1\n1\n0\n4\nab   |\n   ab|\n00042\n  ab  |\n42\n7\n42\n值=42,1.5\nab')"
+          ./build/gtc build tests/gt/stdlib.gt --target=x86_64-linux -o /tmp/sl64
+          test "$(/tmp/sl64)" = "$expect"
+          ./build/gtc build tests/gt/stdlib.gt --target=i686-linux -o /tmp/sl32
+          test "$(/tmp/sl32)" = "$expect"
       - name: C 互操作（内嵌 TCC 目标文件 + LIR，原生运行）
         run: |
           printf 'int gt_add(int a,int b){return a+b;}\n' > /tmp/gtadd.c
@@ -368,6 +375,14 @@ jobs:
           test "$(./opr64.exe)" = "$expect"
           ./build/gtc.exe build tests/gt/operators.gt --target=i686-win32 -o opr32.exe
           test "$(./opr32.exe)" = "$expect"
+      - name: 标准库内置（PE32+/PE32 原生输出断言）
+        shell: bash
+        run: |
+          expect="$(printf '1.41421\n0.785398\n1.5\n5\n3\n3\n3\n1.5708\n0\n0.785398\n2.71828\n6\n12\n1024\n12\n24\n120\n55\ntrue\nfalse\n10\ncba\nHello\n2\n1\n1\n1\n0\n4\nab   |\n   ab|\n00042\n  ab  |\n42\n7\n42\n值=42,1.5\nab')"
+          ./build/gtc.exe build tests/gt/stdlib.gt --target=x86_64-win64 -o sl64.exe
+          test "$(./sl64.exe)" = "$expect"
+          ./build/gtc.exe build tests/gt/stdlib.gt --target=i686-win32 -o sl32.exe
+          test "$(./sl32.exe)" = "$expect"
       - name: C 互操作（内嵌 TCC/COFF + LIR，原生运行）
         shell: bash
         run: |

@@ -1061,6 +1061,14 @@ static void test_front_check(void) {
                                 " fn eq(self, o: V) -> bool { self.x == o.x }\n}\n"
                                 "fn main() -> i64 { a := V { x: 1 }\n b := V { x: 2 }\n"
                                 " c := a + b\n put(c)\n put(-a)\n put(a == b)\n put(a != b)\n return 0 }\n") == 0);
+    CHECK(gt_front_check_source("stdlib.gt",
+                                "import math\nimport string\n"
+                                "fn main() -> i64 { put(math.sqrt(9.0))\n put(gcd(12, 18))\n"
+                                " put(isprime(97))\n put(comb(5, 2))\n put(reverse(\"abc\"))\n"
+                                " put(startswith(\"ab\", \"a\"))\n"
+                                " p := mem_alloc(8)\n mem_store_i64(p, 0, 5)\n put(mem_load_i64(p, 0))\n"
+                                " h := sb_new()\n sb_push(h, \"a\")\n sb_push_int(h, 1)\n put(sb_finish(h))\n"
+                                " return 0 }\n") == 0);
 }
 
 static void test_front_build(void) {

@@ -2563,11 +2563,39 @@ static int32_t lower_indirect(Lo *lo, AstExpr *e, uint8_t *ty) {
     return emit_indirect(lo, e, h, ct, ty);
 }
 
+static bool is_std_module(const char *n) {
+    static const char *mods[] = {"math",  "string", "file", "os",   "json",   "toml", "net",
+                                "http",  "web",    "sql",  "rand", "random", "crypto", "entropy",
+                                "session", "core", "ast",  "sys",  "io",     "time", "decimal"};
+    size_t i;
+    if (!n) return false;
+    for (i = 0; i < sizeof(mods) / sizeof(mods[0]); i++) {
+        if (strcmp(n, mods[i]) == 0) return true;
+    }
+    return false;
+}
+
 static int32_t lower_call(Lo *lo, AstExpr *e, uint8_t *ty) {
     FnSig *sig;
     uint32_t i, nargs = e->u.call.nargs;
     int32_t dst;
     GtOperand ops[8];
+    /* 标准库模块限定调用 math.sqrt(...) / string.reverse(...)：按内建名分发 */
+    if (e->u.call.callee->kind == AX_FIELD) {
+        AstExpr *fe = e->u.call.callee;
+        if (fe->u.field.base->kind == AX_IDENT && is_std_module(fe->u.field.base->u.ident.name) &&
+            !lookup_var(lo, fe->u.field.base->u.ident.name)) {
+            AstExpr tmp = *e;
+            AstExpr id;
+            memset(&id, 0, sizeof(id));
+            id.kind = AX_IDENT;
+            id.line = fe->line;
+            id.col = fe->col;
+            id.u.ident.name = fe->u.field.name;
+            tmp.u.call.callee = &id;
+            return lower_call(lo, &tmp, ty);
+        }
+    }
     if (e->u.call.callee->kind == AX_IDENT) {
         const char *nm = e->u.call.callee->u.ident.name;
         if (strcmp(nm, "put") == 0) return lower_print(lo, e, 1, ty);
@@ -2713,7 +2741,9 @@ static int32_t lower_call(Lo *lo, AstExpr *e, uint8_t *ty) {
         if (strcmp(nm, "sqrt") == 0 || strcmp(nm, "floor") == 0 || strcmp(nm, "ceil") == 0 ||
             strcmp(nm, "round") == 0 || strcmp(nm, "trunc") == 0 || strcmp(nm, "sin") == 0 ||
             strcmp(nm, "cos") == 0 || strcmp(nm, "tan") == 0 || strcmp(nm, "exp") == 0 ||
-            strcmp(nm, "log") == 0 || strcmp(nm, "fabs") == 0) {
+            strcmp(nm, "log") == 0 || strcmp(nm, "fabs") == 0 || strcmp(nm, "asin") == 0 ||
+            strcmp(nm, "acos") == 0 || strcmp(nm, "atan") == 0 || strcmp(nm, "log2") == 0 ||
+            strcmp(nm, "log10") == 0 || strcmp(nm, "cbrt") == 0) {
             const char *sym;
             uint8_t t = ATY_UNKNOWN;
             int32_t v;
@@ -2734,8 +2764,72 @@ static int32_t lower_call(Lo *lo, AstExpr *e, uint8_t *ty) {
             else if (strcmp(nm, "tan") == 0) sym = "__gt_tan";
             else if (strcmp(nm, "exp") == 0) sym = "__gt_exp";
             else if (strcmp(nm, "log") == 0) sym = "__gt_log";
+            else if (strcmp(nm, "asin") == 0) sym = "__gt_asin";
+            else if (strcmp(nm, "acos") == 0) sym = "__gt_acos";
+            else if (strcmp(nm, "atan") == 0) sym = "__gt_atan";
+            else if (strcmp(nm, "log2") == 0) sym = "__gt_log2";
+            else if (strcmp(nm, "log10") == 0) sym = "__gt_log10";
+            else if (strcmp(nm, "cbrt") == 0) sym = "__gt_cbrt";
             else sym = "__gt_f64_abs";
             *ty = ATY_F64;
+            return call_rt1(lo, sym, v);
+        }
+        if (strcmp(nm, "atan2") == 0 || strcmp(nm, "fmod") == 0 || strcmp(nm, "hypot") == 0) {
+            uint8_t t1 = ATY_UNKNOWN, t2 = ATY_UNKNOWN;
+            int32_t a, b;
+            int ok1 = 0, ok2 = 0;
+            const char *sym = strcmp(nm, "atan2") == 0 ? "__gt_atan2"
+                              : (strcmp(nm, "fmod") == 0 ? "__gt_fmod" : "__gt_hypot");
+            if (nargs != 2) return conv_error(lo, e, ty, "该数学函数需要 2 个实参");
+            a = lower_expr(lo, e->u.call.args[0], &t1);
+            b = lower_expr(lo, e->u.call.args[1], &t2);
+            g_used_floats = 1;
+            a = coerce_num(lo, a, t1, ATY_F64, &ok1);
+            b = coerce_num(lo, b, t2, ATY_F64, &ok2);
+            *ty = ATY_F64;
+            return call_rt2(lo, sym, a, b);
+        }
+        if (strcmp(nm, "gcd") == 0 || strcmp(nm, "lcm") == 0 || strcmp(nm, "ipow") == 0 ||
+            strcmp(nm, "comb") == 0) {
+            uint8_t t1 = ATY_UNKNOWN, t2 = ATY_UNKNOWN;
+            int32_t a, b;
+            const char *sym;
+            if (nargs != 2) return conv_error(lo, e, ty, "该数学函数需要 2 个实参");
+            a = lower_expr(lo, e->u.call.args[0], &t1);
+            b = lower_expr(lo, e->u.call.args[1], &t2);
+            if (strcmp(nm, "gcd") == 0) sym = "__gt_gcd";
+            else if (strcmp(nm, "lcm") == 0) sym = "__gt_lcm";
+            else if (strcmp(nm, "ipow") == 0) sym = "__gt_ipow";
+            else sym = "__gt_comb";
+            *ty = ATY_I64;
+            return call_rt2(lo, sym, a, b);
+        }
+        if (strcmp(nm, "isqrt") == 0) {
+            uint8_t t = ATY_UNKNOWN;
+            int32_t v;
+            if (nargs != 1) return conv_error(lo, e, ty, "isqrt 需要 1 个实参");
+            v = lower_expr(lo, e->u.call.args[0], &t);
+            *ty = ATY_I64;
+            return call_rt1(lo, "__gt_isqrt", v);
+        }
+        if (strcmp(nm, "powmod") == 0) {
+            uint8_t t1 = ATY_UNKNOWN, t2 = ATY_UNKNOWN, t3 = ATY_UNKNOWN;
+            int32_t a, b, c;
+            if (nargs != 3) return conv_error(lo, e, ty, "powmod 需要 3 个实参");
+            a = lower_expr(lo, e->u.call.args[0], &t1);
+            b = lower_expr(lo, e->u.call.args[1], &t2);
+            c = lower_expr(lo, e->u.call.args[2], &t3);
+            *ty = ATY_I64;
+            return call_rt3(lo, "__gt_powmod", a, b, c);
+        }
+        if (strcmp(nm, "factorial") == 0 || strcmp(nm, "fib") == 0 || strcmp(nm, "isprime") == 0) {
+            uint8_t t = ATY_UNKNOWN;
+            int32_t v;
+            const char *sym = strcmp(nm, "factorial") == 0 ? "__gt_factorial"
+                              : (strcmp(nm, "fib") == 0 ? "__gt_fib" : "__gt_isprime");
+            if (nargs != 1) return conv_error(lo, e, ty, "该数学函数需要 1 个实参");
+            v = lower_expr(lo, e->u.call.args[0], &t);
+            *ty = strcmp(nm, "isprime") == 0 ? ATY_BOOL : ATY_I64;
             return call_rt1(lo, sym, v);
         }
         if (strcmp(nm, "pow") == 0) {
@@ -2751,11 +2845,11 @@ static int32_t lower_call(Lo *lo, AstExpr *e, uint8_t *ty) {
             *ty = ATY_F64;
             return call_rt2(lo, "__gt_pow", a, b);
         }
-        if (strcmp(nm, "pi") == 0) {
-            if (nargs != 0) return conv_error(lo, e, ty, "pi() 不需要实参");
+        if (strcmp(nm, "pi") == 0 || strcmp(nm, "e") == 0) {
+            if (nargs != 0) return conv_error(lo, e, ty, "该常量函数不需要实参");
             g_used_floats = 1;
             *ty = ATY_F64;
-            return call_rt0(lo, "__gt_pi");
+            return call_rt0(lo, strcmp(nm, "pi") == 0 ? "__gt_pi" : "__gt_e");
         }
         if (strcmp(nm, "abs") == 0) {
             uint8_t t = ATY_UNKNOWN;
@@ -2818,8 +2912,128 @@ static int32_t lower_call(Lo *lo, AstExpr *e, uint8_t *ty) {
             *ty = ATY_STR;
             return call_rt3(lo, left ? "__gt_pad_left" : "__gt_pad_right", a, w, f);
         }
-        if (strcmp(nm, "assert") == 0) {
+        if (strcmp(nm, "startswith") == 0 || strcmp(nm, "starts_with") == 0) {
+            return call_str_builtin(lo, e, ty, "__gt_startswith", 2, 1);
+        }
+        if (strcmp(nm, "endswith") == 0 || strcmp(nm, "ends_with") == 0) {
+            return call_str_builtin(lo, e, ty, "__gt_endswith", 2, 1);
+        }
+        if (strcmp(nm, "count") == 0) return call_str_builtin(lo, e, ty, "__gt_str_count", 2, 1);
+        if (strcmp(nm, "isnumeric") == 0 || strcmp(nm, "isdigit") == 0) {
+            return call_str_builtin(lo, e, ty, "__gt_isnumeric", 1, 1);
+        }
+        if (strcmp(nm, "utf8_len") == 0) return call_str_builtin(lo, e, ty, "__gt_utf8_len", 1, 1);
+        if (strcmp(nm, "reverse") == 0) return call_str_builtin(lo, e, ty, "__gt_reverse", 1, 0);
+        if (strcmp(nm, "capitalize") == 0) return call_str_builtin(lo, e, ty, "__gt_capitalize", 1, 0);
+        if (strcmp(nm, "ljust") == 0) return call_str_builtin(lo, e, ty, "__gt_ljust", 2, 0);
+        if (strcmp(nm, "rjust") == 0) return call_str_builtin(lo, e, ty, "__gt_rjust", 2, 0);
+        if (strcmp(nm, "zfill") == 0) return call_str_builtin(lo, e, ty, "__gt_zfill", 2, 0);
+        if (strcmp(nm, "center") == 0) return call_str_builtin(lo, e, ty, "__gt_center", 2, 0);
+        if (strcmp(nm, "mem_alloc") == 0) {
             uint8_t t = ATY_UNKNOWN;
+            if (nargs != 1) return conv_error(lo, e, ty, "mem_alloc 需要 1 个实参");
+            *ty = ATY_I64;
+            return call_rt1(lo, "__gt_mem_alloc", lower_expr(lo, e->u.call.args[0], &t));
+        }
+        if (strcmp(nm, "mem_free") == 0) {
+            uint8_t t = ATY_UNKNOWN;
+            int32_t v;
+            if (nargs != 1) return conv_error(lo, e, ty, "mem_free 需要 1 个实参");
+            v = lower_expr(lo, e->u.call.args[0], &t);
+            *ty = ATY_VOID;
+            {
+                int32_t d = new_vreg(lo);
+                emit_move_imm(lo, d, 0);
+                (void)v;
+                return d;
+            }
+        }
+        if (strcmp(nm, "mem_store_i64") == 0 || strcmp(nm, "mem_load_i64") == 0 ||
+            strcmp(nm, "mem_store_u8") == 0 || strcmp(nm, "mem_load_u8") == 0 ||
+            strcmp(nm, "mem_copy") == 0 || strcmp(nm, "mem_set") == 0) {
+            const char *sym = strcmp(nm, "mem_store_i64") == 0   ? "__gt_mem_store_i64"
+                              : strcmp(nm, "mem_load_i64") == 0  ? "__gt_mem_load_i64"
+                              : strcmp(nm, "mem_store_u8") == 0  ? "__gt_mem_store_u8"
+                              : strcmp(nm, "mem_load_u8") == 0   ? "__gt_mem_load_u8"
+                              : strcmp(nm, "mem_copy") == 0      ? "__gt_mem_copy"
+                                                                 : "__gt_mem_set";
+            uint8_t t = ATY_UNKNOWN;
+            int32_t a, b, c;
+            int load = strcmp(nm, "mem_load_i64") == 0 || strcmp(nm, "mem_load_u8") == 0;
+            if (nargs != (uint32_t)(load ? 2 : 3)) return conv_error(lo, e, ty, "mem_* 实参个数不对");
+            a = lower_expr(lo, e->u.call.args[0], &t);
+            b = lower_expr(lo, e->u.call.args[1], &t);
+            if (load) {
+                *ty = ATY_I64;
+                return call_rt2(lo, sym, a, b);
+            }
+            c = lower_expr(lo, e->u.call.args[2], &t);
+            call_rt3(lo, sym, a, b, c);
+            *ty = ATY_VOID;
+            {
+                int32_t d = new_vreg(lo);
+                emit_move_imm(lo, d, 0);
+                return d;
+            }
+        }
+        if (strcmp(nm, "sb_new") == 0 || strcmp(nm, "str_builder") == 0) {
+            if (nargs != 0) return conv_error(lo, e, ty, "sb_new 不需要实参");
+            *ty = ATY_I64;
+            return call_rt0(lo, "__gt_sb_new");
+        }
+        if (strcmp(nm, "sb_push") == 0 || strcmp(nm, "sb_push_str") == 0 || strcmp(nm, "sb_append") == 0 ||
+            strcmp(nm, "sb_push_int") == 0 || strcmp(nm, "sb_push_i64") == 0 ||
+            strcmp(nm, "sb_append_int") == 0 || strcmp(nm, "sb_push_f64") == 0 ||
+            strcmp(nm, "sb_push_bool") == 0 || strcmp(nm, "sb_push_char") == 0) {
+            const char *sym;
+            uint8_t t1 = ATY_UNKNOWN, t2 = ATY_UNKNOWN;
+            int32_t h, v;
+            if (nargs != 2) return conv_error(lo, e, ty, "sb_push* 需要 2 个实参");
+            h = lower_expr(lo, e->u.call.args[0], &t1);
+            v = lower_expr(lo, e->u.call.args[1], &t2);
+            if (strcmp(nm, "sb_push_int") == 0 || strcmp(nm, "sb_push_i64") == 0 ||
+                strcmp(nm, "sb_append_int") == 0) {
+                sym = "__gt_sb_push_int";
+            } else if (strcmp(nm, "sb_push_f64") == 0) {
+                int ok = 0;
+                g_used_floats = 1;
+                v = coerce_num(lo, v, t2, ATY_F64, &ok);
+                sym = "__gt_sb_push_f64";
+            } else if (strcmp(nm, "sb_push_bool") == 0) {
+                sym = "__gt_sb_push_bool";
+            } else if (strcmp(nm, "sb_push_char") == 0) {
+                sym = "__gt_sb_push_char";
+            } else {
+                sym = "__gt_sb_push_str";
+            }
+            call_rt2(lo, sym, h, v);
+            *ty = ATY_VOID;
+            {
+                int32_t d = new_vreg(lo);
+                emit_move_imm(lo, d, 0);
+                return d;
+            }
+        }
+        if (strcmp(nm, "sb_pop") == 0) {
+            uint8_t t = ATY_UNKNOWN;
+            int32_t h;
+            if (nargs != 1) return conv_error(lo, e, ty, "sb_pop 需要 1 个实参");
+            h = lower_expr(lo, e->u.call.args[0], &t);
+            call_rt1(lo, "__gt_sb_pop", h);
+            *ty = ATY_VOID;
+            {
+                int32_t d = new_vreg(lo);
+                emit_move_imm(lo, d, 0);
+                return d;
+            }
+        }
+        if (strcmp(nm, "sb_finish") == 0) {
+            uint8_t t = ATY_UNKNOWN;
+            if (nargs != 1) return conv_error(lo, e, ty, "sb_finish 需要 1 个实参");
+            *ty = ATY_STR;
+            return call_rt1(lo, "__gt_sb_finish", lower_expr(lo, e->u.call.args[0], &t));
+        }
+        if (strcmp(nm, "assert") == 0) {            uint8_t t = ATY_UNKNOWN;
             int32_t c, m;
             if (nargs < 1 || nargs > 2) return conv_error(lo, e, ty, "assert 需要 1 或 2 个实参");
             c = lower_expr(lo, e->u.call.args[0], &t);

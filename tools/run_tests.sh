@@ -218,6 +218,17 @@ if [[ "$operators_out" != "$operators_expect" ]]; then
 fi
 rm -f "./build/operators_demo${EXE}"
 
+echo "[test] frontend stdlib (math/string 扩展、裸内存、字符串构建器)"
+"./build/gtc${EXE}" build tests/gt/stdlib.gt -o "./build/stdlib_demo${EXE}"
+stdlib_out="$("./build/stdlib_demo${EXE}")"
+stdlib_expect="$(printf '1.41421\n0.785398\n1.5\n5\n3\n3\n3\n1.5708\n0\n0.785398\n2.71828\n6\n12\n1024\n12\n24\n120\n55\ntrue\nfalse\n10\ncba\nHello\n2\n1\n1\n1\n0\n4\nab   |\n   ab|\n00042\n  ab  |\n42\n7\n42\n值=42,1.5\nab')"
+if [[ "$stdlib_out" != "$stdlib_expect" ]]; then
+  echo "[test] FAIL: stdlib 输出不匹配" >&2
+  printf '%s\n' "$stdlib_out" >&2
+  exit 1
+fi
+rm -f "./build/stdlib_demo${EXE}"
+
 echo "[test] embedded tcc assertion"
 if [[ -f vendor/tinycc/libtcc.a ]]; then
   grep -q "TinyCC" <<<"$doctor_out" || { echo "[test] FAIL: embedded tcc expected but not reported" >&2; exit 1; }
