@@ -141,6 +141,17 @@ if [[ "$containers_out" != "$containers_expect" ]]; then
 fi
 rm -f "./build/containers_demo${EXE}"
 
+echo "[test] frontend builtins (string/number helpers, assert, defer, str patterns)"
+"./build/gtc${EXE}" build tests/gt/builtins.gt -o "./build/builtins_demo${EXE}"
+builtins_out="$("./build/builtins_demo${EXE}")"
+builtins_expect="$(printf '5\n2.5\n3\n7\n1.5\n2.5\nhello\nworld\n6\n-1\nABC\nabc\nx\nababab\na+b+c\n  7\n7**\n   42\n[a, b, c]\n3\na-b-c\n第一\n第二\n其它\n主体\n收尾二\n收尾一')"
+if [[ "$builtins_out" != "$builtins_expect" ]]; then
+  echo "[test] FAIL: builtins 输出不匹配" >&2
+  printf '%s\n' "$builtins_out" >&2
+  exit 1
+fi
+rm -f "./build/builtins_demo${EXE}"
+
 echo "[test] embedded tcc assertion"
 if [[ -f vendor/tinycc/libtcc.a ]]; then
   grep -q "TinyCC" <<<"$doctor_out" || { echo "[test] FAIL: embedded tcc expected but not reported" >&2; exit 1; }

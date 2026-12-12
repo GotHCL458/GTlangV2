@@ -119,6 +119,13 @@ jobs:
           test "$(/tmp/cont64)" = "$expect"
           ./build/gtc build tests/gt/containers.gt --target=i686-linux -o /tmp/cont32
           test "$(/tmp/cont32)" = "$expect"
+      - name: 内置函数（Linux 原生输出断言）
+        run: |
+          expect="$(printf '5\n2.5\n3\n7\n1.5\n2.5\nhello\nworld\n6\n-1\nABC\nabc\nx\nababab\na+b+c\n  7\n7**\n   42\n[a, b, c]\n3\na-b-c\n第一\n第二\n其它\n主体\n收尾二\n收尾一')"
+          ./build/gtc build tests/gt/builtins.gt --target=x86_64-linux -o /tmp/bi64
+          test "$(/tmp/bi64)" = "$expect"
+          ./build/gtc build tests/gt/builtins.gt --target=i686-linux -o /tmp/bi32
+          test "$(/tmp/bi32)" = "$expect"
       - name: C 互操作（内嵌 TCC 目标文件 + LIR，原生运行）
         run: |
           printf 'int gt_add(int a,int b){return a+b;}\n' > /tmp/gtadd.c
@@ -268,6 +275,14 @@ jobs:
           test "$(./cont64.exe)" = "$expect"
           ./build/gtc.exe build tests/gt/containers.gt --target=i686-win32 -o cont32.exe
           test "$(./cont32.exe)" = "$expect"
+      - name: 内置函数（PE32+/PE32 原生输出断言）
+        shell: bash
+        run: |
+          expect="$(printf '5\n2.5\n3\n7\n1.5\n2.5\nhello\nworld\n6\n-1\nABC\nabc\nx\nababab\na+b+c\n  7\n7**\n   42\n[a, b, c]\n3\na-b-c\n第一\n第二\n其它\n主体\n收尾二\n收尾一')"
+          ./build/gtc.exe build tests/gt/builtins.gt --target=x86_64-win64 -o bi64.exe
+          test "$(./bi64.exe)" = "$expect"
+          ./build/gtc.exe build tests/gt/builtins.gt --target=i686-win32 -o bi32.exe
+          test "$(./bi32.exe)" = "$expect"
       - name: C 互操作（内嵌 TCC/COFF + LIR，原生运行）
         shell: bash
         run: |

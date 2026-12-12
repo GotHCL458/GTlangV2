@@ -1,0 +1,45 @@
+// 内置函数：数值 / 字符串 / 断言 / defer / 字符串模式匹配
+fn 分类(s: str) -> str {
+    match s {
+        "a" => { "第一" }
+        "b" => { "第二" }
+        _ => { "其它" }
+    }
+}
+
+fn main() {
+    put(abs(-5))
+    put(abs(2.5))
+    put(min(3, 7))
+    put(max(3, 7))
+    put(min(1.5, 2.5))
+    put(max(1.5, 2.5))
+
+    s := "hello world"
+    put(substr(s, 0, 5))
+    put(substr(s, 6, 5))
+    put(find(s, "world"))
+    put(find(s, "zzz"))
+    put(upper("abc"))
+    put(lower("ABC"))
+    put(trim("  x  "))
+    put(repeat("ab", 3))
+    put(replace("a-b-c", "-", "+"))
+    put(pad_left("7", 3))
+    put(pad_right("7", 3, "*"))
+    put(fmt_int(42, 5))
+
+    parts := split("a,b,c", ",")
+    put(parts)
+    put(len(parts))
+    put(join(parts, "-"))
+
+    assert(1 + 1 == 2, "数学出错")
+    put(分类("a"))
+    put(分类("b"))
+    put(分类("c"))
+
+    defer put("收尾一")
+    defer put("收尾二")
+    put("主体")
+}

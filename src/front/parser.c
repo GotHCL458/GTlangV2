@@ -1483,6 +1483,15 @@ static AstStmt *parse_stmt(Ps *p) {
     default:
         break;
     }
+    /* defer：上下文关键字（文档 6.10） */
+    if (at(p, GT_TK_IDENT) && strcmp(t->text, "defer") == 0 && peek(p, 1)->kind != GT_TK_ASSIGN &&
+        peek(p, 1)->kind != GT_TK_LPAREN && peek(p, 1)->kind != GT_TK_DOT &&
+        peek(p, 1)->kind != GT_TK_COLONEQ) {
+        AstStmt *s = new_stmt(AS_DEFER, t->line, t->col);
+        advance(p);
+        s->u.deferx = parse_expr(p, 0);
+        return s->u.deferx ? s : NULL;
+    }
     /* 表达式语句 / 赋值 / := 推导声明 */
     if (at(p, GT_TK_IDENT) && peek(p, 1)->kind == GT_TK_COLONEQ) {
         AstStmt *s = new_stmt(AS_LET, t->line, t->col);
@@ -1966,6 +1975,9 @@ static void free_body(AstStmt **body, uint32_t n) {
             free(s->u.multi.vals);
             break;
         }
+        case AS_DEFER:
+            free_expr(s->u.deferx);
+            break;
         case AS_EXPR:
             free_expr(s->u.expr);
             break;

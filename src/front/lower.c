@@ -91,6 +91,8 @@ typedef struct Lo {
     uint8_t ret_ty;
     uint8_t has_ret_ann;
     int in_func;
+    AstExpr **defers; /* defer 语句（LIFO 于返回前执行） */
+    uint32_t ndefers, capdefers;
 } Lo;
 
 static int64_t f64_to_bits(double d);
@@ -821,6 +823,16 @@ static bool eval_const(Lo *lo, const AstExpr *e, int64_t *out, uint8_t *ty) {
 static int32_t lower_expr(Lo *lo, AstExpr *e, uint8_t *out_ty);
 static void lower_body(Lo *lo, AstStmt **body, uint32_t n, int new_scope);
 static int32_t lower_block_value(Lo *lo, AstStmt **body, uint32_t n, uint8_t *ty);
+
+/* 返回前按 LIFO 执行 defer 表达式（文档 6.10） */
+static void emit_defers(Lo *lo) {
+    uint32_t i = lo->ndefers;
+    while (i > 0) {
+        uint8_t t = ATY_UNKNOWN;
+        AstExpr *e = lo->defers[--i];
+        lower_expr(lo, e, &t);
+    }
+}
 
 static GtCond inv_cond(GtCond c) {
     switch (c) {
@@ -1656,15 +1668,8 @@ static int32_t lower_pat_cond(Lo *lo, AstPattern *pat, int32_t base, uint8_t ty)
     case AP_LIT: {
         uint8_t lt = ATY_UNKNOWN;
         int32_t lv;
-        if (pat->u.lit->kind == AX_STR) {
-            lerr(lo, pat->line, pat->col, "E203", "字符串模式暂不支持（字符串运行时阶段补齐）");
-            {
-                int32_t r = new_vreg(lo);
-                emit_move_imm(lo, r, 1);
-                return r;
-            }
-        }
         lv = lower_expr(lo, pat->u.lit, &lt);
+        if (lt == ATY_STR) return call_rt2(lo, "__gt_str_eq", base, lv);
         if (lt != ATY_UNKNOWN && ty != ATY_UNKNOWN && lt != ty) {
             int ok = 0;
             int32_t cv = coerce_num(lo, lv, lt, ty, &ok);
@@ -1947,6 +1952,30 @@ static int32_t lower_sum(Lo *lo, AstExpr *e, uint8_t *ty) {
     return acc;
 }
 
+/* 字符串内置的统一调用：ret 0=str 1=i64 2=list[str] */
+static int32_t call_str_builtin(Lo *lo, AstExpr *e, uint8_t *ty, const char *sym, int nargs, int ret) {
+    int32_t a[3];
+    uint8_t t = ATY_UNKNOWN;
+    int i;
+    if ((int)e->u.call.nargs != nargs) {
+        lerr(lo, e->line, e->col, "E601", "%s 需要 %d 个实参，实际 %u 个", sym, nargs,
+             (unsigned)e->u.call.nargs);
+        *ty = ATY_UNKNOWN;
+        return new_vreg(lo);
+    }
+    for (i = 0; i < nargs; i++) a[i] = lower_expr(lo, e->u.call.args[i], &t);
+    if (ret == 1) *ty = ATY_I64;
+    else if (ret == 2) {
+        uint8_t et = ATY_STR;
+        *ty = ensure_agg_ty(1, &et, 1);
+    } else {
+        *ty = ATY_STR;
+    }
+    if (nargs == 1) return call_rt1(lo, sym, a[0]);
+    if (nargs == 2) return call_rt2(lo, sym, a[0], a[1]);
+    return call_rt3(lo, sym, a[0], a[1], a[2]);
+}
+
 static int32_t lower_call(Lo *lo, AstExpr *e, uint8_t *ty) {
     FnSig *sig;
     uint32_t i, nargs = e->u.call.nargs;
@@ -2008,6 +2037,82 @@ static int32_t lower_call(Lo *lo, AstExpr *e, uint8_t *ty) {
             return conv_error(lo, e, ty, "range 需要 1 或 2 个实参");
         }
         if (strcmp(nm, "sum") == 0) return lower_sum(lo, e, ty);
+        if (strcmp(nm, "abs") == 0) {
+            uint8_t t = ATY_UNKNOWN;
+            int32_t v;
+            if (nargs != 1) return conv_error(lo, e, ty, "abs 需要 1 个实参");
+            v = lower_expr(lo, e->u.call.args[0], &t);
+            *ty = t == ATY_UNKNOWN ? ATY_I64 : t;
+            if (t == ATY_F64) {
+                g_used_floats = 1;
+                return call_rt1(lo, "__gt_f64_abs", v);
+            }
+            if (t == ATY_F32) {
+                g_used_floats = 1;
+                return call_rt1(lo, "__gt_f32_abs", v);
+            }
+            return call_rt1(lo, "__gt_iabs", v);
+        }
+        if (strcmp(nm, "min") == 0 || strcmp(nm, "max") == 0) {
+            uint8_t t1 = ATY_UNKNOWN, t2 = ATY_UNKNOWN;
+            int32_t a, b;
+            const char *sym;
+            if (nargs != 2) return conv_error(lo, e, ty, "min/max 需要 2 个实参");
+            a = lower_expr(lo, e->u.call.args[0], &t1);
+            b = lower_expr(lo, e->u.call.args[1], &t2);
+            if (is_float_ty(t1) || is_float_ty(t2)) {
+                uint8_t ct = is_float_ty(t1) ? t1 : t2;
+                int ok1 = 0, ok2 = 0;
+                g_used_floats = 1;
+                a = coerce_num(lo, a, t1, ct, &ok1);
+                b = coerce_num(lo, b, t2, ct, &ok2);
+                *ty = ct;
+                if (ct == ATY_F32) sym = strcmp(nm, "min") == 0 ? "__gt_f32_min" : "__gt_f32_max";
+                else sym = strcmp(nm, "min") == 0 ? "__gt_f64_min" : "__gt_f64_max";
+            } else {
+                *ty = t1 == ATY_UNKNOWN ? ATY_I64 : t1;
+                sym = strcmp(nm, "min") == 0 ? "__gt_min2" : "__gt_max2";
+            }
+            return call_rt2(lo, sym, a, b);
+        }
+        if (strcmp(nm, "substr") == 0) return call_str_builtin(lo, e, ty, "__gt_substr", 3, 0);
+        if (strcmp(nm, "split") == 0) return call_str_builtin(lo, e, ty, "__gt_split", 2, 2);
+        if (strcmp(nm, "join") == 0) return call_str_builtin(lo, e, ty, "__gt_join", 2, 0);
+        if (strcmp(nm, "find") == 0) return call_str_builtin(lo, e, ty, "__gt_find", 2, 1);
+        if (strcmp(nm, "upper") == 0) return call_str_builtin(lo, e, ty, "__gt_upper", 1, 0);
+        if (strcmp(nm, "lower") == 0) return call_str_builtin(lo, e, ty, "__gt_lower", 1, 0);
+        if (strcmp(nm, "trim") == 0) return call_str_builtin(lo, e, ty, "__gt_trim", 1, 0);
+        if (strcmp(nm, "repeat") == 0) return call_str_builtin(lo, e, ty, "__gt_repeat", 2, 0);
+        if (strcmp(nm, "replace") == 0) return call_str_builtin(lo, e, ty, "__gt_replace", 3, 0);
+        if (strcmp(nm, "fmt_int") == 0) return call_str_builtin(lo, e, ty, "__gt_fmt_int", 2, 0);
+        if (strcmp(nm, "pad_left") == 0 || strcmp(nm, "lpad") == 0 || strcmp(nm, "pad_right") == 0 ||
+            strcmp(nm, "rpad") == 0) {
+            int left = (strcmp(nm, "pad_left") == 0 || strcmp(nm, "lpad") == 0);
+            uint8_t t = ATY_UNKNOWN;
+            int32_t a, w, f;
+            if (nargs != 2 && nargs != 3) return conv_error(lo, e, ty, "pad 需要 2 或 3 个实参");
+            a = lower_expr(lo, e->u.call.args[0], &t);
+            w = lower_expr(lo, e->u.call.args[1], &t);
+            if (nargs == 3) f = lower_expr(lo, e->u.call.args[2], &t);
+            else f = lower_str_lit(lo, " ");
+            *ty = ATY_STR;
+            return call_rt3(lo, left ? "__gt_pad_left" : "__gt_pad_right", a, w, f);
+        }
+        if (strcmp(nm, "assert") == 0) {
+            uint8_t t = ATY_UNKNOWN;
+            int32_t c, m;
+            if (nargs < 1 || nargs > 2) return conv_error(lo, e, ty, "assert 需要 1 或 2 个实参");
+            c = lower_expr(lo, e->u.call.args[0], &t);
+            if (nargs == 2) m = lower_expr(lo, e->u.call.args[1], &t);
+            else m = lower_str_lit(lo, "condition");
+            call_rt2(lo, "__gt_assert", c, m);
+            *ty = ATY_VOID;
+            {
+                int32_t d = new_vreg(lo);
+                emit_move_imm(lo, d, 0);
+                return d;
+            }
+        }
         if (strcmp(nm, "push") == 0 || strcmp(nm, "append") == 0) {
             uint8_t ct = ATY_UNKNOWN, vt = ATY_UNKNOWN;
             int32_t h, v;
@@ -3619,6 +3724,13 @@ static void lower_stmt(Lo *lo, AstStmt *s) {
     case AS_MULTI:
         lower_multi(lo, s);
         break;
+    case AS_DEFER:
+        if (lo->ndefers == lo->capdefers) {
+            lo->capdefers = lo->capdefers ? lo->capdefers * 2 : 4;
+            lo->defers = (AstExpr **)gt_xrealloc(lo->defers, sizeof(AstExpr *) * lo->capdefers);
+        }
+        lo->defers[lo->ndefers++] = s->u.deferx;
+        break;
     case AS_ASSIGN:
         lower_assign(lo, s);
         break;
@@ -3687,6 +3799,7 @@ static void lower_stmt(Lo *lo, AstStmt *s) {
                 }
             }
         }
+        emit_defers(lo);
         emit_ret_value(lo, v, lo->has_ret_ann ? lo->ret_ty : ATY_I64);
         break;
     }
@@ -3723,6 +3836,8 @@ static GtFunc *lower_func(Lo *global, AstFunc *af, uint32_t idx) {
     lo.ret_ty = af->has_ret ? resolve_type(&lo, af->ret_ty, af->ret_tyname, af->line, 1) : ATY_I64;
     lo.has_ret_ann = af->has_ret;
     lo.in_func = 1;
+    lo.defers = NULL;
+    lo.ndefers = lo.capdefers = 0;
 
     push_scope(&lo);
     for (i = 0; i < af->nparams; i++) {
@@ -3756,8 +3871,10 @@ static GtFunc *lower_func(Lo *global, AstFunc *af, uint32_t idx) {
                              ty_name(&lo, lo.ret_ty), ty_name(&lo, bt));
                     }
                 }
+                emit_defers(&lo);
                 emit_ret_value(&lo, rv, lo.has_ret_ann ? lo.ret_ty : ATY_I64);
             } else {
+                emit_defers(&lo);
                 emit_ret(&lo, -1);
             }
         }
@@ -3770,6 +3887,7 @@ static GtFunc *lower_func(Lo *global, AstFunc *af, uint32_t idx) {
     global->errors += lo.errors;
     while (lo.nscope > 0) pop_scope(&lo);
     free(lo.scopes);
+    free(lo.defers);
     (void)idx;
     return f;
 }

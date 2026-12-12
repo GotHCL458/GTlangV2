@@ -350,7 +350,8 @@ typedef enum AstStmtKind {
     AS_WHILELET,
     AS_DOWHILE,
     AS_LETTUP,
-    AS_MULTI
+    AS_MULTI,
+    AS_DEFER
 } AstStmtKind;
 
 typedef struct AstStmt {
@@ -447,6 +448,7 @@ typedef struct AstStmt {
             struct AstExpr **vals;
             uint32_t nvals;
         } multi;
+        struct AstExpr *deferx;
         struct AstExpr *expr;
     } u;
 } AstStmt;

@@ -1016,6 +1016,14 @@ static void test_front_check(void) {
                                 "fn main() -> i64 { n := 0\n for v in [1, 2, 3] { n += v }\n return n }\n") == 0);
     CHECK(gt_front_check_source("listbad.gt",
                                 "fn main() -> i64 { xs := 1\n return xs[0] }\n") > 0);
+    CHECK(gt_front_check_source("strbuiltin.gt",
+                                "fn main() -> i64 { s := \"a,b\"\n p := split(s, \",\")\n"
+                                " put(upper(s))\n put(join(p, \"-\"))\n put(substr(s, 0, 1))\n"
+                                " put(find(s, \"b\"))\n return len(p) }\n") == 0);
+    CHECK(gt_front_check_source("num.gt",
+                                "fn main() -> i64 { return abs(-3) + min(1, 2) + max(3, 4) }\n") == 0);
+    CHECK(gt_front_check_source("defer.gt",
+                                "fn main() -> i64 { defer put(\"b\")\n put(\"a\")\n return 0 }\n") == 0);
 }
 
 static void test_front_build(void) {
