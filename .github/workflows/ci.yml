@@ -194,6 +194,13 @@ jobs:
           test "$(/tmp/rj64)" = "$expect"
           ./build/gtc build tests/gt/randjson.gt --target=i686-linux -o /tmp/rj32
           test "$(/tmp/rj32)" = "$expect"
+      - name: crypto SHA-256/HMAC/hex（Linux 原生输出断言）
+        run: |
+          expect="$(printf 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad\n4142\nAB\n64\n2d93cbc1be167bcb1637a4a23cbff01a7878f0c50ee833954ea5221bb1b8c628')"
+          ./build/gtc build tests/gt/crypto.gt --target=x86_64-linux -o /tmp/cr64
+          test "$(/tmp/cr64)" = "$expect"
+          ./build/gtc build tests/gt/crypto.gt --target=i686-linux -o /tmp/cr32
+          test "$(/tmp/cr32)" = "$expect"
       - name: C 互操作（内嵌 TCC 目标文件 + LIR，原生运行）
         run: |
           printf 'int gt_add(int a,int b){return a+b;}\n' > /tmp/gtadd.c
@@ -428,6 +435,14 @@ jobs:
           test "$(./rj64.exe)" = "$expect"
           ./build/gtc.exe build tests/gt/randjson.gt --target=i686-win32 -o rj32.exe
           test "$(./rj32.exe)" = "$expect"
+      - name: crypto SHA-256/HMAC/hex（PE32+/PE32 原生输出断言）
+        shell: bash
+        run: |
+          expect="$(printf 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad\n4142\nAB\n64\n2d93cbc1be167bcb1637a4a23cbff01a7878f0c50ee833954ea5221bb1b8c628')"
+          ./build/gtc.exe build tests/gt/crypto.gt --target=x86_64-win64 -o cr64.exe
+          test "$(./cr64.exe)" = "$expect"
+          ./build/gtc.exe build tests/gt/crypto.gt --target=i686-win32 -o cr32.exe
+          test "$(./cr32.exe)" = "$expect"
       - name: C 互操作（内嵌 TCC/COFF + LIR，原生运行）
         shell: bash
         run: |

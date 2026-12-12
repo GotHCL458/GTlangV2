@@ -1,0 +1,11 @@
+// crypto：SHA-256 / HMAC-SHA256 / 十六进制编解码
+import crypto
+
+fn main() {
+    put(sha256("abc"))
+    put(hex_encode("AB"))
+    put(hex_decode("4142"))
+    put(sha256_hexlen())
+    put(hmac_sha256("key", "msg"))
+}
+

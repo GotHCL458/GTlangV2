@@ -3275,6 +3275,12 @@ static int32_t lower_call(Lo *lo, AstExpr *e, uint8_t *ty) {
             *ty = ATY_STR;
             return call_rt1(lo, "__gt_sb_finish", lower_expr(lo, e->u.call.args[0], &t));
         }
+        if (strcmp(nm, "sha256") == 0) return call_str_builtin(lo, e, ty, "__gt_sha256", 1, 0);
+        if (strcmp(nm, "hmac_sha256") == 0) return call_str_builtin(lo, e, ty, "__gt_hmac_sha256", 2, 0);
+        if (strcmp(nm, "hex_encode") == 0) return call_str_builtin(lo, e, ty, "__gt_hex_encode", 1, 0);
+        if (strcmp(nm, "hex_decode") == 0) return call_str_builtin(lo, e, ty, "__gt_hex_decode", 1, 0);
+        if (strcmp(nm, "sha256_hexlen") == 0) return call_str_builtin(lo, e, ty, "__gt_sha256_hexlen", 0, 1);
+        if (strcmp(nm, "sha512_hexlen") == 0) return call_str_builtin(lo, e, ty, "__gt_sha512_hexlen", 0, 1);
         if (strcmp(nm, "seed") == 0) {
             uint8_t t = ATY_UNKNOWN;
             int32_t d;

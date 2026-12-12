@@ -1091,6 +1091,11 @@ static void test_front_check(void) {
                                 " put(toml_loads(\"a = 1\\n\"))\n put(toml_dumps(\"a=1\"))\n"
                                 " put(len(entropy_random_hex(4)))\n put(core_version())\n"
                                 " return 0 }\n") == 0);
+    CHECK(gt_front_check_source("crypto.gt",
+                                "import crypto\n"
+                                "fn main() -> i64 { put(sha256(\"abc\"))\n put(hex_encode(\"AB\"))\n"
+                                " put(hex_decode(\"4142\"))\n put(hmac_sha256(\"k\", \"m\"))\n"
+                                " return 0 }\n") == 0);
 }
 
 static void test_front_build(void) {

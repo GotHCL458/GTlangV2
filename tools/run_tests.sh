@@ -294,6 +294,17 @@ if [[ "$randjson_out" != "$randjson_expect" ]]; then
 fi
 rm -f "./build/randjson_demo${EXE}"
 
+echo "[test] frontend crypto (sha256/hmac/hex)"
+"./build/gtc${EXE}" build tests/gt/crypto.gt -o "./build/crypto_demo${EXE}"
+crypto_out="$("./build/crypto_demo${EXE}")"
+crypto_expect="$(printf 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad\n4142\nAB\n64\n2d93cbc1be167bcb1637a4a23cbff01a7878f0c50ee833954ea5221bb1b8c628')"
+if [[ "$crypto_out" != "$crypto_expect" ]]; then
+  echo "[test] FAIL: crypto 输出不匹配" >&2
+  printf '%s\n' "$crypto_out" >&2
+  exit 1
+fi
+rm -f "./build/crypto_demo${EXE}"
+
 echo "[test] embedded tcc assertion"
 if [[ -f vendor/tinycc/libtcc.a ]]; then
   grep -q "TinyCC" <<<"$doctor_out" || { echo "[test] FAIL: embedded tcc expected but not reported" >&2; exit 1; }
