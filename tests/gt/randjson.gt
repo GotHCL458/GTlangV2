@@ -1,0 +1,50 @@
+// random / json / toml / entropy / core 标准库（字符串级实现）
+import random
+import json
+import toml
+import entropy
+import core
+
+fn main() {
+    seed(42)
+    r1 := randint(1, 6)
+    put(r1 >= 1 && r1 <= 6)
+    r2 := randrange(0, 10)
+    put(r2 >= 0 && r2 < 10)
+    x := random()
+    put(x >= 0.0 && x < 1.0)
+    u := uniform(2.0, 4.0)
+    put(u >= 2.0 && u <= 4.0)
+
+    c := choice("a\nb\nc")
+    put(len(c) == 1)
+    sh := shuffle("a\nb\nc")
+    put(len(sh) == 5)
+    sm := sample("a\nb\nc\nd", 2)
+    put(len(sm) == 3)
+
+    put(json_dumps("he said \"hi\"\n"))
+    put(json_loads("\"a\\nb\""))
+    put(json_valid("{\"a\": 1}"))
+    put(json_valid("{oops}"))
+    put(json_number(42))
+    put(json_bool(1))
+    put(json_null())
+    put(json_array("1\n2\n3"))
+    put(json_object("a=1;b=2"))
+    put(json_minify("{ \"a\" : 1 , \"b\" : [ 2 , 3 ] }"))
+    put(json_pretty("{\"a\":1}"))
+
+    t := toml_loads("# note\na = 1\nb = \"x\"\n")
+    put(t)
+    put(toml_dumps("a=1;b=x"))
+
+    h := entropy_random_hex(8)
+    put(len(h))
+    put(len(entropy_uuid()))
+    put(entropy_random_int(10) >= 0)
+
+    put(core_version())
+    put(core_echo("hi"))
+}
+

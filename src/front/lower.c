@@ -2520,6 +2520,7 @@ static int32_t call_str_builtin(Lo *lo, AstExpr *e, uint8_t *ty, const char *sym
     } else {
         *ty = ATY_STR;
     }
+    if (nargs == 0) return call_rt0(lo, sym);
     if (nargs == 1) return call_rt1(lo, sym, a[0]);
     if (nargs == 2) return call_rt2(lo, sym, a[0], a[1]);
     return call_rt3(lo, sym, a[0], a[1], a[2]);
@@ -3274,6 +3275,97 @@ static int32_t lower_call(Lo *lo, AstExpr *e, uint8_t *ty) {
             *ty = ATY_STR;
             return call_rt1(lo, "__gt_sb_finish", lower_expr(lo, e->u.call.args[0], &t));
         }
+        if (strcmp(nm, "seed") == 0) {
+            uint8_t t = ATY_UNKNOWN;
+            int32_t d;
+            if (nargs != 1) return conv_error(lo, e, ty, "seed 需要 1 个实参");
+            call_rt1(lo, "__gt_seed", lower_expr(lo, e->u.call.args[0], &t));
+            *ty = ATY_VOID;
+            d = new_vreg(lo);
+            emit_move_imm(lo, d, 0);
+            return d;
+        }
+        if (strcmp(nm, "random") == 0) {
+            if (nargs != 0) return conv_error(lo, e, ty, "random 不需要实参");
+            g_used_floats = 1;
+            *ty = ATY_F64;
+            return call_rt0(lo, "__gt_random");
+        }
+        if (strcmp(nm, "randint") == 0 || strcmp(nm, "randrange") == 0) {
+            uint8_t t = ATY_UNKNOWN;
+            int32_t a, b;
+            if (nargs != 2) return conv_error(lo, e, ty, "randint/randrange 需要 2 个实参");
+            a = lower_expr(lo, e->u.call.args[0], &t);
+            b = lower_expr(lo, e->u.call.args[1], &t);
+            *ty = ATY_I64;
+            return call_rt2(lo, strcmp(nm, "randint") == 0 ? "__gt_randint" : "__gt_randrange", a, b);
+        }
+        if (strcmp(nm, "uniform") == 0 || strcmp(nm, "gauss") == 0) {
+            uint8_t t1 = ATY_UNKNOWN, t2 = ATY_UNKNOWN;
+            int32_t a, b;
+            int ok1 = 0, ok2 = 0;
+            if (nargs != 2) return conv_error(lo, e, ty, "uniform/gauss 需要 2 个实参");
+            a = lower_expr(lo, e->u.call.args[0], &t1);
+            b = lower_expr(lo, e->u.call.args[1], &t2);
+            g_used_floats = 1;
+            a = coerce_num(lo, a, t1, ATY_F64, &ok1);
+            b = coerce_num(lo, b, t2, ATY_F64, &ok2);
+            *ty = ATY_F64;
+            return call_rt2(lo, strcmp(nm, "uniform") == 0 ? "__gt_uniform" : "__gt_gauss", a, b);
+        }
+        if (strcmp(nm, "choice") == 0) return call_str_builtin(lo, e, ty, "__gt_choice", 1, 0);
+        if (strcmp(nm, "shuffle") == 0) return call_str_builtin(lo, e, ty, "__gt_shuffle", 1, 0);
+        if (strcmp(nm, "sample") == 0) return call_str_builtin(lo, e, ty, "__gt_sample", 2, 0);
+        if (strcmp(nm, "entropy_random_hex") == 0 || strcmp(nm, "random_hex") == 0) {
+            return call_str_builtin(lo, e, ty, "__gt_entropy_hex", 1, 0);
+        }
+        if (strcmp(nm, "entropy_random_int") == 0) {
+            return call_str_builtin(lo, e, ty, "__gt_entropy_int", 1, 1);
+        }
+        if (strcmp(nm, "entropy_random_bytes") == 0) {
+            return call_str_builtin(lo, e, ty, "__gt_entropy_bytes", 1, 0);
+        }
+        if (strcmp(nm, "entropy_uuid") == 0 || strcmp(nm, "uuid") == 0) {
+            return call_str_builtin(lo, e, ty, "__gt_entropy_uuid", 0, 0);
+        }
+        if (strcmp(nm, "core_version") == 0) return call_str_builtin(lo, e, ty, "__gt_core_version", 0, 0);
+        if (strcmp(nm, "core_echo") == 0) return call_str_builtin(lo, e, ty, "__gt_core_echo", 1, 0);
+        if (strcmp(nm, "core_free") == 0) {
+            uint8_t t = ATY_UNKNOWN;
+            int32_t d;
+            if (nargs != 1) return conv_error(lo, e, ty, "core_free 需要 1 个实参");
+            lower_expr(lo, e->u.call.args[0], &t);
+            *ty = ATY_VOID;
+            d = new_vreg(lo);
+            emit_move_imm(lo, d, 0);
+            return d;
+        }
+        if (strcmp(nm, "json_escape") == 0) return call_str_builtin(lo, e, ty, "__gt_json_escape", 1, 0);
+        if (strcmp(nm, "json_dumps") == 0) return call_str_builtin(lo, e, ty, "__gt_json_dumps", 1, 0);
+        if (strcmp(nm, "json_loads") == 0 || strcmp(nm, "json_unquote") == 0) {
+            return call_str_builtin(lo, e, ty, "__gt_json_loads", 1, 0);
+        }
+        if (strcmp(nm, "json_minify") == 0) return call_str_builtin(lo, e, ty, "__gt_json_minify", 1, 0);
+        if (strcmp(nm, "json_pretty") == 0) return call_str_builtin(lo, e, ty, "__gt_json_pretty", 1, 0);
+        if (strcmp(nm, "json_valid") == 0) return call_str_builtin(lo, e, ty, "__gt_json_valid", 1, 1);
+        if (strcmp(nm, "json_number") == 0) return call_str_builtin(lo, e, ty, "__gt_json_number", 1, 0);
+        if (strcmp(nm, "json_number_f") == 0) {
+            uint8_t t = ATY_UNKNOWN;
+            int32_t v;
+            int ok = 0;
+            if (nargs != 1) return conv_error(lo, e, ty, "json_number_f 需要 1 个实参");
+            v = lower_expr(lo, e->u.call.args[0], &t);
+            g_used_floats = 1;
+            v = coerce_num(lo, v, t, ATY_F64, &ok);
+            *ty = ATY_STR;
+            return call_rt1(lo, "__gt_json_number_f", v);
+        }
+        if (strcmp(nm, "json_bool") == 0) return call_str_builtin(lo, e, ty, "__gt_json_bool", 1, 0);
+        if (strcmp(nm, "json_null") == 0) return call_str_builtin(lo, e, ty, "__gt_json_null", 0, 0);
+        if (strcmp(nm, "json_array") == 0) return call_str_builtin(lo, e, ty, "__gt_json_array", 1, 0);
+        if (strcmp(nm, "json_object") == 0) return call_str_builtin(lo, e, ty, "__gt_json_object", 1, 0);
+        if (strcmp(nm, "toml_loads") == 0) return call_str_builtin(lo, e, ty, "__gt_toml_loads", 1, 0);
+        if (strcmp(nm, "toml_dumps") == 0) return call_str_builtin(lo, e, ty, "__gt_toml_dumps", 1, 0);
         if (strcmp(nm, "assert") == 0) {            uint8_t t = ATY_UNKNOWN;
             int32_t c, m;
             if (nargs < 1 || nargs > 2) return conv_error(lo, e, ty, "assert 需要 1 或 2 个实参");

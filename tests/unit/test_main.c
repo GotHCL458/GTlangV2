@@ -1083,6 +1083,14 @@ static void test_front_check(void) {
                                 " put(a + b == 0.3d)\n put(1d / 4d)\n put(-a)\n"
                                 " put(int(3.99d))\n put(str(2.5d))\n"
                                 " c := decimal(3) + 1.25d\n put(c)\n return 0 }\n") == 0);
+    CHECK(gt_front_check_source("randjson.gt",
+                                "import random\nimport json\nimport toml\nimport entropy\nimport core\n"
+                                "fn main() -> i64 { seed(7)\n put(randint(1, 6))\n"
+                                " put(json_dumps(\"a\"))\n put(json_loads(\"\\\"x\\\"\"))\n"
+                                " put(json_array(\"1\\n2\"))\n put(json_object(\"a=1\"))\n"
+                                " put(toml_loads(\"a = 1\\n\"))\n put(toml_dumps(\"a=1\"))\n"
+                                " put(len(entropy_random_hex(4)))\n put(core_version())\n"
+                                " return 0 }\n") == 0);
 }
 
 static void test_front_build(void) {

@@ -251,6 +251,49 @@ if [[ "$dec_out" != "$dec_expect" ]]; then
 fi
 rm -f "./build/decimal_demo${EXE}"
 
+echo "[test] frontend randjson (random/json/toml/entropy/core)"
+"./build/gtc${EXE}" build tests/gt/randjson.gt -o "./build/randjson_demo${EXE}"
+randjson_out="$("./build/randjson_demo${EXE}")"
+randjson_expect="$(cat <<'EOF'
+true
+true
+true
+true
+true
+true
+true
+"he said \"hi\"\n"
+a
+b
+1
+1
+42
+true
+null
+[1, 2, 3]
+{"a": 1, "b": 2}
+{"a":1,"b":[2,3]}
+{
+  "a": 1
+}
+a=1;b=x
+a = "1"
+b = "x"
+
+16
+36
+true
+gtc 0.0.1-d
+hi
+EOF
+)"
+if [[ "$randjson_out" != "$randjson_expect" ]]; then
+  echo "[test] FAIL: randjson 输出不匹配" >&2
+  printf '%s\n' "$randjson_out" >&2
+  exit 1
+fi
+rm -f "./build/randjson_demo${EXE}"
+
 echo "[test] embedded tcc assertion"
 if [[ -f vendor/tinycc/libtcc.a ]]; then
   grep -q "TinyCC" <<<"$doctor_out" || { echo "[test] FAIL: embedded tcc expected but not reported" >&2; exit 1; }
