@@ -28,6 +28,18 @@ fn 加(a: i64, b: i64) -> i64 {
     a + b
 }
 
+struct 用户 {
+    名字: str,
+    年龄: i64
+}
+
+fn 找用户(名: str) -> ?用户 {
+    if 名 == "张三" {
+        return Some(用户 { 名字: "张三", 年龄: 30 })
+    }
+    return None
+}
+
 fn main() {
     a := 一半(10)
     put(a)
@@ -60,4 +72,15 @@ fn main() {
 
     put(查找(xs, 2))
     put(查找(xs, 5))
+
+    u := 找用户("张三")
+    put(u)
+    put(u?.名字)
+    v := 找用户("李四")
+    put(v)
+    put(v?.年龄 ?? -1)
+    match u {
+        Some(x) => put(x.名字),
+        None => put("无")
+    }
 }

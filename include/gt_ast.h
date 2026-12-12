@@ -174,6 +174,7 @@ typedef enum AstExprKind {
     AX_TRYPROP,
     AX_CLOSURE,
     AX_BLOCK,
+    AX_OPTCHAIN,
     AX_ERROR
 } AstExprKind;
 
@@ -342,6 +343,10 @@ typedef struct AstExpr {
             struct AstStmt **body;
             uint32_t n;
         } blk;
+        struct {
+            struct AstExpr *base;
+            char *name;
+        } optc;
     } u;
 } AstExpr;
 

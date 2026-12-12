@@ -298,10 +298,12 @@ static AstType parse_type(Ps *p, char **out_name) {
         {
             char *sub = NULL;
             AstType st = parse_type(p, &sub);
-            (void)st;
+            char buf[160];
+            const char *nm = sub ? sub : ast_ty_text(st);
+            snprintf(buf, sizeof(buf), "Option[%s]", nm);
             free(sub);
+            if (out_name) *out_name = dup_text(buf);
         }
-        if (out_name) *out_name = dup_text("Option");
         return ATY_OTHER;
     }
     if (at(p, GT_TK_LBRACKET) || at(p, GT_TK_PIPE)) {
@@ -989,9 +991,29 @@ static AstPattern *parse_pattern_atom(Ps *p) {
             return pat;
         }
         if (at(p, GT_TK_LPAREN)) {
+            if (strcmp(name, "Some") == 0 || strcmp(name, "Ok") == 0 || strcmp(name, "Err") == 0) {
+                AstPattern *pat = new_pat(AP_VARIANT, t->line, t->col);
+                pat->u.variant.vname = name;
+                advance(p);
+                while (!at(p, GT_TK_RPAREN) && !at(p, GT_TK_EOF)) {
+                    AstPattern *sub = parse_pattern(p);
+                    if (!sub) return NULL;
+                    pat->u.variant.args = (AstPattern **)gt_xrealloc(
+                        pat->u.variant.args, sizeof(AstPattern *) * (pat->u.variant.nargs + 1));
+                    pat->u.variant.args[pat->u.variant.nargs++] = sub;
+                    if (!accept(p, GT_TK_COMMA)) break;
+                }
+                if (!expect(p, GT_TK_RPAREN, ")")) return NULL;
+                return pat;
+            }
             perr_unsupported(p, "内建 Option/Result 模式（Some/None/Ok/Err）");
             free(name);
             return NULL;
+        }
+        if (strcmp(name, "None") == 0) {
+            AstPattern *pat = new_pat(AP_VARIANT, t->line, t->col);
+            pat->u.variant.vname = name;
+            return pat;
         }
         {
             AstPattern *pat = new_pat(AP_BIND, t->line, t->col);
@@ -1071,11 +1093,23 @@ static AstExpr *parse_match_expr(Ps *p) {
             if (!guard) return NULL;
         }
         if (!expect(p, GT_TK_FATARROW, "=>")) return NULL;
-        blk = parse_block(p);
-        if (!blk) return NULL;
-        body = blk->u.block.body;
-        nbody = blk->u.block.nbody;
-        free(blk);
+        if (at(p, GT_TK_LBRACE)) {
+            blk = parse_block(p);
+            if (!blk) return NULL;
+            body = blk->u.block.body;
+            nbody = blk->u.block.nbody;
+            free(blk);
+        } else {
+            /* 单表达式分支体：pat => expr */
+            AstExpr *ex = parse_expr(p, 0);
+            AstStmt *one;
+            if (!ex) return NULL;
+            one = new_stmt(AS_EXPR, ex->line, ex->col);
+            one->u.expr = ex;
+            body = (AstStmt **)gt_xcalloc(1, sizeof(AstStmt *));
+            body[0] = one;
+            nbody = 1;
+        }
         if (pat->kind == AP_OR) {
             uint32_t i;
             for (i = 0; i < pat->u.orp.n; i++) {
@@ -1283,8 +1317,18 @@ static AstExpr *parse_postfix(Ps *p) {
             continue;
         }
         if (t->kind == GT_TK_QUESTIONDOT) {
-            perr_unsupported(p, "可选链 ?.");
-            return NULL;
+            GtToken *qd = advance(p);
+            AstExpr *oc;
+            if (!at(p, GT_TK_IDENT)) {
+                perr(p, cur(p), "?. 后期望字段名");
+                return NULL;
+            }
+            oc = new_expr(AX_OPTCHAIN, qd->line, qd->col);
+            oc->u.optc.base = e;
+            oc->u.optc.name = dup_text(cur(p)->text);
+            advance(p);
+            e = oc;
+            continue;
         }
         if (t->kind == GT_TK_QUESTION) {
             GtToken *qm = advance(p);
@@ -1796,6 +1840,15 @@ static AstStmt *parse_stmt(Ps *p) {
         advance(p);
         s->u.deferx = parse_expr(p, 0);
         return s->u.deferx ? s : NULL;
+    }
+    /* go 表达式：当前实现为同步执行（无真实线程） */
+    if (at(p, GT_TK_IDENT) && strcmp(t->text, "go") == 0 && peek(p, 1)->kind != GT_TK_ASSIGN &&
+        peek(p, 1)->kind != GT_TK_LPAREN) {
+        AstStmt *s;
+        advance(p);
+        s = new_stmt(AS_EXPR, t->line, t->col);
+        s->u.expr = parse_expr(p, 0);
+        return s->u.expr ? s : NULL;
     }
     /* with 资源绑定：展开为 let name = expr; { body }（文档 6.11） */
     if (at(p, GT_TK_IDENT) && strcmp(t->text, "with") == 0) {
@@ -2631,6 +2684,10 @@ static void free_expr(AstExpr *e) {
         break;
     case AX_BLOCK:
         free_body(e->u.blk.body, e->u.blk.n);
+        break;
+    case AX_OPTCHAIN:
+        free_expr(e->u.optc.base);
+        free(e->u.optc.name);
         break;
     case AX_CLOSURE:
         {

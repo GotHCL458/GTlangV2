@@ -128,7 +128,7 @@ jobs:
           test "$(/tmp/bi32)" = "$expect"
       - name: Option/Result 与异常（Linux 原生输出断言）
         run: |
-          opts="$(printf 'Result::Ok(5)\nResult::Err(不是偶数)\nResult::Ok(104)\nResult::Err(不是偶数)\nOption::Some(5)\nOption::None\n5\n42\ntrue\nfalse\ntrue\ntrue\nfalse\n6\n6\nOption::Some(20)\nOption::None')"
+          opts="$(printf 'Result::Ok(5)\nResult::Err(不是偶数)\nResult::Ok(104)\nResult::Err(不是偶数)\nOption::Some(5)\nOption::None\n5\n42\ntrue\nfalse\ntrue\ntrue\nfalse\n6\n6\nOption::Some(20)\nOption::None\nOption::Some(用户 { 名字: 张三, 年龄: 30 })\nOption::Some(张三)\nOption::None\n-1\n张三')"
           errs="$(printf '清理\n10\n捕获 负数：-3\n清理\n-1\n内层正常\n内层处理 内层错误\n外层处理 外层错误\n正常路径\n总会执行\n完成')"
           ./build/gtc build tests/gt/options.gt --target=x86_64-linux -o /tmp/opt64
           test "$(/tmp/opt64)" = "$opts"
@@ -319,7 +319,7 @@ jobs:
       - name: Option/Result 与异常（PE32+/PE32 原生输出断言）
         shell: bash
         run: |
-          opts="$(printf 'Result::Ok(5)\nResult::Err(不是偶数)\nResult::Ok(104)\nResult::Err(不是偶数)\nOption::Some(5)\nOption::None\n5\n42\ntrue\nfalse\ntrue\ntrue\nfalse\n6\n6\nOption::Some(20)\nOption::None')"
+          opts="$(printf 'Result::Ok(5)\nResult::Err(不是偶数)\nResult::Ok(104)\nResult::Err(不是偶数)\nOption::Some(5)\nOption::None\n5\n42\ntrue\nfalse\ntrue\ntrue\nfalse\n6\n6\nOption::Some(20)\nOption::None\nOption::Some(用户 { 名字: 张三, 年龄: 30 })\nOption::Some(张三)\nOption::None\n-1\n张三')"
           errs="$(printf '清理\n10\n捕获 负数：-3\n清理\n-1\n内层正常\n内层处理 内层错误\n外层处理 外层错误\n正常路径\n总会执行\n完成')"
           ./build/gtc.exe build tests/gt/options.gt --target=x86_64-win64 -o opt64.exe
           test "$(./opt64.exe)" = "$opts"

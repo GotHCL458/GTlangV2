@@ -155,7 +155,7 @@ rm -f "./build/builtins_demo${EXE}"
 echo "[test] frontend options (Option/Result, ? propagation, ??, in, pipe)"
 "./build/gtc${EXE}" build tests/gt/options.gt -o "./build/options_demo${EXE}"
 options_out="$("./build/options_demo${EXE}")"
-options_expect="$(printf 'Result::Ok(5)\nResult::Err(不是偶数)\nResult::Ok(104)\nResult::Err(不是偶数)\nOption::Some(5)\nOption::None\n5\n42\ntrue\nfalse\ntrue\ntrue\nfalse\n6\n6\nOption::Some(20)\nOption::None')"
+options_expect="$(printf 'Result::Ok(5)\nResult::Err(不是偶数)\nResult::Ok(104)\nResult::Err(不是偶数)\nOption::Some(5)\nOption::None\n5\n42\ntrue\nfalse\ntrue\ntrue\nfalse\n6\n6\nOption::Some(20)\nOption::None\nOption::Some(用户 { 名字: 张三, 年龄: 30 })\nOption::Some(张三)\nOption::None\n-1\n张三')"
 if [[ "$options_out" != "$options_expect" ]]; then
   echo "[test] FAIL: options 输出不匹配" >&2
   printf '%s\n' "$options_out" >&2

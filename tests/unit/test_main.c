@@ -1047,6 +1047,13 @@ static void test_front_check(void) {
                                 "trait T { fn f(self) -> i64 }\nstruct P { x: i64 }\n"
                                 "impl T for P { fn f(self) -> i64 { self.x } }\n"
                                 "fn main() -> i64 { p := P { x: 1 }\n return p.f() }\n") == 0);
+    CHECK(gt_front_check_source("optmatch.gt",
+                                "struct U { n: str }\n"
+                                "fn f(k: i64) -> ?U { if k > 0 { Some(U { n: \"x\" }) } else { None } }\n"
+                                "fn main() -> i64 { u := f(1)\n put(u)\n put(u?.n)\n"
+                                " v := f(0)\n put(v?.n ?? \"空\")\n"
+                                " match u { Some(x) => put(x.n), None => put(\"无\") }\n"
+                                " return 0 }\n") == 0);
 }
 
 static void test_front_build(void) {
