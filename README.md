@@ -60,6 +60,9 @@ gtc targets | doctor | help | --version       environment and target info
   `==`/`!=` compare tags; `match` (literal/range/`|`/wildcard/binding/variant patterns + guards,
   exhaustiveness check E208) and `if let` / `while let` with the same patterns.
   Enum payloads currently accept `i64`/`bool`/`str`.
+- Strings: escapes, raw strings `r"..."`, interpolation `$name` / `${expr}`, concat `+`, `==` / `!=`,
+  `len(s)`, byte indexing `s[i]` (negative allowed), byte slicing `s[a..b]` / `s[a..]`, and
+  `str()/int()/f64()/bool()` conversions (parse numeric prefix / non-empty truth).
 - Output: `put(x)` prints with newline, `print(x)` without; supports `int`/`f64`/`f32`/`bool`/`str`/
   struct/enum (WriteFile on PE, `write` syscall on ELF). Structs print as `Name { f: v, ... }`;
   floats use `%g` style (6 significant digits, scientific outside `[-4, 6)`), including `inf`/`nan`.
@@ -69,7 +72,7 @@ gtc targets | doctor | help | --version       environment and target info
 
 Not supported yet (clear diagnostics): decimal/traits/impl/closures/generics/borrows/exceptions/
 `for x in container`/indexing, aggregate (struct/enum) parameters/returns, struct fields of aggregate
-type, enum payloads of aggregate type, and string operations (concat/compare/`len`).
+type, and enum payloads of aggregate type.
 
 See [docs/GTLang_语法与特性大全.md](docs/GTLang_语法与特性大全.md) for the reference language manual.
 

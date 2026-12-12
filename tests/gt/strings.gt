@@ -1,0 +1,31 @@
+// 字符串：拼接/比较/len/下标/切片/转换/原始字符串。
+fn main() -> i64 {
+    a := "hello"
+    b := " world"
+    c := a + b
+    put(c)
+    put(len(c))
+    put(c == "hello world")
+    put(c != a)
+    put(c[0])
+    put(c[-1])
+    put(c[0..5])
+    put(c[6..])
+    put(str(42))
+    put(str(-7))
+    put(str(true))
+    put(str(3.5))
+    put(int("123") + 1)
+    put(f64("2.5") * 2.0)
+    put(bool(""))
+    put(bool("x"))
+    put(r"raw\n$name")
+    put(len(""))
+    name := "世界"
+    put("你好，$name")
+    put("1 + 2 = ${1 + 2}")
+    put("nested=${str(int("42") + 1)}")
+    put("escaped=\$name")
+    put("dollar $ end")
+    return 0
+}

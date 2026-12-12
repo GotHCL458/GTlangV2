@@ -83,6 +83,42 @@ if [[ "$floats_out" != "$floats_expect" ]]; then
 fi
 rm -f "./build/floats_demo${EXE}"
 
+echo "[test] frontend strings (concat/len/index/slice/conversions/interpolation)"
+"./build/gtc${EXE}" build tests/gt/strings.gt -o "./build/strings_demo${EXE}"
+strings_out="$("./build/strings_demo${EXE}")"
+strings_expect="$(cat <<'EOF'
+hello world
+11
+true
+true
+104
+100
+hello
+world
+42
+-7
+true
+3.5
+124
+5
+false
+true
+raw\n$name
+0
+你好，世界
+1 + 2 = 3
+nested=43
+escaped=$name
+dollar $ end
+EOF
+)"
+if [[ "$strings_out" != "$strings_expect" ]]; then
+  echo "[test] FAIL: strings 输出不匹配" >&2
+  printf '%s\n' "$strings_out" >&2
+  exit 1
+fi
+rm -f "./build/strings_demo${EXE}"
+
 echo "[test] embedded tcc assertion"
 if [[ -f vendor/tinycc/libtcc.a ]]; then
   grep -q "TinyCC" <<<"$doctor_out" || { echo "[test] FAIL: embedded tcc expected but not reported" >&2; exit 1; }

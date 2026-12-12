@@ -298,6 +298,163 @@ static AstExpr *parse_call(Ps *p, AstExpr *callee, GtToken *lp) {
     return e;
 }
 
+/* ---------------- 字符串插值 ---------------- */
+
+static bool id_start(unsigned char c) {
+    return c == '_' || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c >= 0x80;
+}
+static bool id_cont(unsigned char c) { return id_start(c) || (c >= '0' && c <= '9'); }
+
+static AstExpr *mk_str_owned(char *s, uint16_t line, uint16_t col) {
+    AstExpr *e = new_expr(AX_STR, line, col);
+    size_t i;
+    for (i = 0; s[i]; i++) {
+        if ((unsigned char)s[i] == 0x01) s[i] = '$';
+    }
+    e->u.str = s;
+    return e;
+}
+
+static AstExpr *parse_fragment(Ps *outer, const char *src, uint16_t line, uint16_t col) {
+    GtTokens toks;
+    Ps sub;
+    AstExpr *e;
+    int errs = 0;
+    memset(&toks, 0, sizeof(toks));
+    if (!gt_lex_all(outer->name, src, &toks, &errs)) {
+        gt_tokens_free(&toks);
+        return NULL;
+    }
+    memset(&sub, 0, sizeof(sub));
+    sub.name = outer->name;
+    sub.t = &toks;
+    e = parse_expr(&sub, 0);
+    if (!e || sub.failed || !at(&sub, GT_TK_EOF)) {
+        gt_diag(GT_DIAG_ERROR, "%s:%u:%u: E002: 字符串插值表达式解析失败", outer->name, (unsigned)line,
+                (unsigned)col);
+        free_expr(e);
+        gt_tokens_free(&toks);
+        return NULL;
+    }
+    gt_tokens_free(&toks);
+    return e;
+}
+
+static AstExpr *mk_str_call(AstExpr *arg, uint16_t line, uint16_t col) {
+    AstExpr *callee = new_expr(AX_IDENT, line, col);
+    AstExpr *call;
+    callee->u.ident.name = dup_text("str");
+    call = new_expr(AX_CALL, line, col);
+    call->u.call.callee = callee;
+    call->u.call.args = (AstExpr **)gt_xmalloc(sizeof(AstExpr *));
+    call->u.call.args[0] = arg;
+    call->u.call.nargs = 1;
+    return call;
+}
+
+static AstExpr *concat_part(AstExpr *acc, AstExpr *part, uint16_t line, uint16_t col) {
+    AstExpr *bin;
+    if (!acc) return part;
+    bin = new_expr(AX_BINARY, line, col);
+    bin->u.bin.op = AB_ADD;
+    bin->u.bin.l = acc;
+    bin->u.bin.r = part;
+    return bin;
+}
+
+/* 返回 NULL 表示没有插值（调用方按普通字符串处理） */
+static AstExpr *build_interp(Ps *p, const char *text, uint16_t line, uint16_t col) {
+    size_t n = strlen(text), i = 0, ln = 0;
+    char *lit = (char *)gt_xmalloc(n + 1);
+    AstExpr *acc = NULL;
+    int has = 0;
+    while (i < n) {
+        unsigned char c = (unsigned char)text[i];
+        if (c == 0x01) {
+            lit[ln++] = '$';
+            i++;
+            continue;
+        }
+        if (c != '$') {
+            lit[ln++] = (char)c;
+            i++;
+            continue;
+        }
+        /* $name 或 ${expr} */
+        {
+            AstExpr *ex = NULL;
+            if (i + 1 < n && text[i + 1] == '{') {
+                size_t j = i + 2;
+                int depth = 1;
+                while (j < n) {
+                    char d = text[j];
+                    if (d == '"') {
+                        j++;
+                        while (j < n && text[j] != '"') {
+                            if (text[j] == '\\' && j + 1 < n) j++;
+                            j++;
+                        }
+                        if (j < n) j++;
+                        continue;
+                    }
+                    if (d == '{') depth++;
+                    else if (d == '}') {
+                        depth--;
+                        if (depth == 0) break;
+                    }
+                    j++;
+                }
+                if (j >= n || depth != 0) {
+                    perr(p, cur(p), "字符串插值 ${...} 未闭合");
+                    free(lit);
+                    return NULL;
+                }
+                if (j > i + 2) {
+                    char *frag = (char *)gt_xmalloc(j - i - 1);
+                    memcpy(frag, text + i + 2, j - i - 2);
+                    frag[j - i - 2] = '\0';
+                    ex = parse_fragment(p, frag, line, col);
+                    free(frag);
+                    if (!ex) {
+                        free(lit);
+                        return NULL;
+                    }
+                }
+                i = j + 1;
+            } else if (i + 1 < n && id_start((unsigned char)text[i + 1])) {
+                size_t j = i + 1;
+                while (j < n && id_cont((unsigned char)text[j])) j++;
+                ex = new_expr(AX_IDENT, line, col);
+                ex->u.ident.name = (char *)gt_xmalloc(j - i);
+                memcpy(ex->u.ident.name, text + i + 1, j - i - 1);
+                ex->u.ident.name[j - i - 1] = '\0';
+                i = j;
+            } else {
+                lit[ln++] = '$';
+                i++;
+                continue;
+            }
+            if (ln) {
+                char *seg = (char *)gt_xmalloc(ln + 1);
+                memcpy(seg, lit, ln);
+                seg[ln] = '\0';
+                acc = concat_part(acc, mk_str_owned(seg, line, col), line, col);
+                ln = 0;
+            }
+            acc = concat_part(acc, mk_str_call(ex, line, col), line, col);
+            has = 1;
+        }
+    }
+    if (ln) {
+        char *seg = (char *)gt_xmalloc(ln + 1);
+        memcpy(seg, lit, ln);
+        seg[ln] = '\0';
+        acc = concat_part(acc, mk_str_owned(seg, line, col), line, col);
+    }
+    free(lit);
+    return has ? acc : NULL;
+}
+
 static AstExpr *parse_primary(Ps *p) {
     GtToken *t = cur(p);
     switch ((GtTok)t->kind) {
@@ -327,6 +484,21 @@ static AstExpr *parse_primary(Ps *p) {
         return e;
     }
     case GT_TK_STRING: {
+        char *txt = dup_text(t->text);
+        AstExpr *e = build_interp(p, txt, t->line, t->col);
+        if (!e) {
+            if (p->failed) {
+                free(txt);
+                return NULL;
+            }
+            e = mk_str_owned(txt, t->line, t->col);
+        } else {
+            free(txt);
+        }
+        advance(p);
+        return e;
+    }
+    case GT_TK_RAWSTRING: {
         AstExpr *e = new_expr(AX_STR, t->line, t->col);
         e->u.str = dup_text(t->text);
         advance(p);
@@ -625,8 +797,46 @@ static AstExpr *parse_postfix(Ps *p) {
             continue;
         }
         if (t->kind == GT_TK_LBRACKET) {
-            perr_unsupported(p, "下标/切片");
-            return NULL;
+            GtToken *lb = advance(p);
+            AstExpr *lo;
+            if (at(p, GT_TK_DOTDOT)) {
+                AstExpr *sl;
+                advance(p);
+                sl = new_expr(AX_SLICE, lb->line, lb->col);
+                sl->u.slice.base = e;
+                sl->u.slice.lo = NULL;
+                if (at(p, GT_TK_RBRACKET)) sl->u.slice.hi = NULL;
+                else {
+                    sl->u.slice.hi = parse_expr(p, 0);
+                    if (!sl->u.slice.hi) return NULL;
+                }
+                if (!expect(p, GT_TK_RBRACKET, "]")) return NULL;
+                e = sl;
+                continue;
+            }
+            lo = parse_expr(p, 0);
+            if (!lo) return NULL;
+            if (accept(p, GT_TK_DOTDOT)) {
+                AstExpr *sl = new_expr(AX_SLICE, lb->line, lb->col);
+                sl->u.slice.base = e;
+                sl->u.slice.lo = lo;
+                if (at(p, GT_TK_RBRACKET)) sl->u.slice.hi = NULL;
+                else {
+                    sl->u.slice.hi = parse_expr(p, 0);
+                    if (!sl->u.slice.hi) return NULL;
+                }
+                if (!expect(p, GT_TK_RBRACKET, "]")) return NULL;
+                e = sl;
+                continue;
+            }
+            {
+                AstExpr *ix = new_expr(AX_INDEX, lb->line, lb->col);
+                ix->u.index.base = e;
+                ix->u.index.index = lo;
+                if (!expect(p, GT_TK_RBRACKET, "]")) return NULL;
+                e = ix;
+                continue;
+            }
         }
         if (t->kind == GT_TK_DOT) {
             GtToken *dot = advance(p);
@@ -1563,6 +1773,15 @@ static void free_expr(AstExpr *e) {
             free(e->u.slit.fnames);
             free(e->u.slit.vals);
         }
+        break;
+    case AX_INDEX:
+        free_expr(e->u.index.base);
+        free_expr(e->u.index.index);
+        break;
+    case AX_SLICE:
+        free_expr(e->u.slice.base);
+        free_expr(e->u.slice.lo);
+        free_expr(e->u.slice.hi);
         break;
     case AX_ENUMVAL:
         {

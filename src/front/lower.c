@@ -691,6 +691,19 @@ static int32_t call_rt2(Lo *lo, const char *sym, int32_t a, int32_t b) {
     return dst;
 }
 
+static int32_t call_rt3(Lo *lo, const char *sym, int32_t a, int32_t b, int32_t c) {
+    GtOperand ops[5];
+    int32_t dst = new_vreg(lo);
+    ops[0] = gt_op_vreg(dst, 8);
+    ops[1] = gt_op_sym(gt_func_intern(lo->f, sym), 8);
+    ops[2] = gt_op_vreg(a, 8);
+    ops[3] = gt_op_vreg(b, 8);
+    ops[4] = gt_op_vreg(c, 8);
+    emit(lo, GT_OP_SAFEPOINT, NULL, 0);
+    emit(lo, GT_OP_CALL, ops, 5);
+    return dst;
+}
+
 /* 数值隐式转换：int/bool → f64/f32，f32 ↔ f64；不改变整数/字符串类型 */
 static int32_t coerce_num(Lo *lo, int32_t v, uint8_t from, uint8_t to, int *ok) {
     if (ok) *ok = 1;
@@ -1128,15 +1141,28 @@ static int32_t lower_conv(Lo *lo, AstExpr *e, uint8_t to, uint8_t *ty) {
     int32_t v;
     if (e->u.call.nargs != 1) return conv_error(lo, e, ty, "数值转换函数需要且仅需要 1 个实参");
     v = lower_expr(lo, e->u.call.args[0], &at);
+    if (to == ATY_STR) {
+        if (at == ATY_STR) {
+            *ty = ATY_STR;
+            return v;
+        }
+        if (at == ATY_I64) v = call_rt1(lo, "__gt_int_str", v);
+        else if (at == ATY_BOOL) v = call_rt1(lo, "__gt_bool_str", v);
+        else if (at == ATY_F64) v = call_rt1(lo, "__gt_f64_str", v);
+        else if (at == ATY_F32) v = call_rt1(lo, "__gt_f32_str", v);
+        else if (at != ATY_UNKNOWN) return conv_error(lo, e, ty, "str() 不支持该实参类型");
+        *ty = ATY_STR;
+        return v;
+    }
     if (to == ATY_I64) {
-        if (at == ATY_F64) {
+        if (at == ATY_STR) {
+            v = call_rt1(lo, "__gt_str_int", v);
+        } else if (at == ATY_F64) {
             g_used_floats = 1;
             v = call_rt1(lo, "__gt_f64_i", v);
         } else if (at == ATY_F32) {
             g_used_floats = 1;
             v = call_rt1(lo, "__gt_f32_i", v);
-        } else if (at == ATY_STR) {
-            return conv_error(lo, e, ty, "str → int 转换待字符串运行时阶段");
         } else if (at != ATY_I64 && at != ATY_BOOL && at != ATY_UNKNOWN) {
             return conv_error(lo, e, ty, "int() 不支持该实参类型");
         }
@@ -1145,7 +1171,10 @@ static int32_t lower_conv(Lo *lo, AstExpr *e, uint8_t to, uint8_t *ty) {
     }
     if (to == ATY_F64 || to == ATY_F32) {
         int ok = 0;
-        if (at == ATY_STR) return conv_error(lo, e, ty, "str → f64 转换待字符串运行时阶段");
+        if (at == ATY_STR) {
+            v = call_rt1(lo, "__gt_str_f64", v);
+            at = ATY_F64;
+        }
         if (at != ATY_UNKNOWN) {
             g_used_floats = 1;
             v = coerce_num(lo, v, at, to, &ok);
@@ -1168,7 +1197,7 @@ static int32_t lower_conv(Lo *lo, AstExpr *e, uint8_t to, uint8_t *ty) {
         emit_move_imm(lo, z, 0);
         v = lower_compare(lo, AB_NE, v, z);
     } else if (at == ATY_STR) {
-        return conv_error(lo, e, ty, "str → bool 转换待字符串运行时阶段");
+        v = call_rt1(lo, "__gt_str_bool", v);
     } else if (at != ATY_BOOL && at != ATY_UNKNOWN) {
         return conv_error(lo, e, ty, "bool() 不支持该实参类型");
     }
@@ -1190,6 +1219,18 @@ static int32_t lower_call(Lo *lo, AstExpr *e, uint8_t *ty) {
             return lower_conv(lo, e, ATY_F64, ty);
         if (strcmp(nm, "f32") == 0) return lower_conv(lo, e, ATY_F32, ty);
         if (strcmp(nm, "bool") == 0) return lower_conv(lo, e, ATY_BOOL, ty);
+        if (strcmp(nm, "str") == 0 || strcmp(nm, "string") == 0) return lower_conv(lo, e, ATY_STR, ty);
+        if (strcmp(nm, "len") == 0) {
+            uint8_t at = ATY_UNKNOWN;
+            int32_t v;
+            if (nargs != 1) return conv_error(lo, e, ty, "len 需要且仅需要 1 个实参");
+            v = lower_expr(lo, e->u.call.args[0], &at);
+            if (at == ATY_STR) {
+                *ty = ATY_I64;
+                return call_rt1(lo, "__gt_str_len", v);
+            }
+            return conv_error(lo, e, ty, "len 暂支持 str（集合阶段补齐）");
+        }
     }
     if (e->u.call.callee->kind != AX_IDENT) {
         lerr(lo, e->line, e->col, "E603", "调用目标必须是函数名（成员/表达式调用暂不支持）");
@@ -1512,7 +1553,15 @@ static int32_t lower_binary(Lo *lo, AstExpr *e, uint8_t *ty) {
         int32_t b = lower_expr(lo, e->u.bin.r, &rt);
         bool is_cmp = op == AB_EQ || op == AB_NE || op == AB_LT || op == AB_LE || op == AB_GT || op == AB_GE;
         if (lt == ATY_STR || rt == ATY_STR) {
-            lerr(lo, e->line, e->col, "E203", "字符串暂不支持算术/比较运算");
+            if (lt == ATY_STR && rt == ATY_STR && op == AB_ADD) {
+                *ty = ATY_STR;
+                return call_rt2(lo, "__gt_str_concat", a, b);
+            }
+            if (lt == ATY_STR && rt == ATY_STR && (op == AB_EQ || op == AB_NE)) {
+                *ty = ATY_BOOL;
+                return call_rt2(lo, op == AB_EQ ? "__gt_str_eq" : "__gt_str_ne", a, b);
+            }
+            lerr(lo, e->line, e->col, "E203", "字符串仅支持 + 拼接与 ==/!= 比较");
             *ty = ATY_UNKNOWN;
             {
                 int32_t d = new_vreg(lo);
@@ -1714,6 +1763,57 @@ static int32_t lower_field(Lo *lo, AstExpr *e, uint8_t *ty) {
     return base + (int32_t)fi;
 }
 
+static int32_t lower_index(Lo *lo, AstExpr *e, uint8_t *ty) {
+    uint8_t bt = ATY_UNKNOWN, it = ATY_UNKNOWN;
+    int32_t base = lower_expr(lo, e->u.index.base, &bt);
+    int32_t idx = lower_expr(lo, e->u.index.index, &it);
+    if (bt == ATY_STR) {
+        if (it != ATY_I64 && it != ATY_UNKNOWN) {
+            lerr(lo, e->line, e->col, "E201", "字符串下标必须是整数，实际是 %s", ty_name(lo, it));
+        }
+        *ty = ATY_I64;
+        return call_rt2(lo, "__gt_str_index", base, idx);
+    }
+    lerr(lo, e->line, e->col, "E203", "下标暂支持 str（数组/列表/映射阶段补齐），实际是 %s", ty_name(lo, bt));
+    *ty = ATY_UNKNOWN;
+    {
+        int32_t d = new_vreg(lo);
+        emit_move_imm(lo, d, 0);
+        return d;
+    }
+}
+
+static int32_t lower_slice(Lo *lo, AstExpr *e, uint8_t *ty) {
+    uint8_t bt = ATY_UNKNOWN, lt = ATY_UNKNOWN, ht = ATY_UNKNOWN;
+    int32_t base = lower_expr(lo, e->u.slice.base, &bt);
+    int32_t lo_v = 0, hi_v;
+    if (e->u.slice.lo) lo_v = lower_expr(lo, e->u.slice.lo, &lt);
+    else {
+        lo_v = new_vreg(lo);
+        emit_move_imm(lo, lo_v, 0);
+        lt = ATY_I64;
+    }
+    if (e->u.slice.hi) hi_v = lower_expr(lo, e->u.slice.hi, &ht);
+    else {
+        hi_v = call_rt1(lo, "__gt_str_len", base);
+        ht = ATY_I64;
+    }
+    if (bt == ATY_STR) {
+        if ((lt != ATY_I64 && lt != ATY_UNKNOWN) || (ht != ATY_I64 && ht != ATY_UNKNOWN)) {
+            lerr(lo, e->line, e->col, "E201", "切片端点必须是整数");
+        }
+        *ty = ATY_STR;
+        return call_rt3(lo, "__gt_str_slice", base, lo_v, hi_v);
+    }
+    lerr(lo, e->line, e->col, "E203", "切片暂支持 str，实际是 %s", ty_name(lo, bt));
+    *ty = ATY_UNKNOWN;
+    {
+        int32_t d = new_vreg(lo);
+        emit_move_imm(lo, d, 0);
+        return d;
+    }
+}
+
 static int32_t lower_expr(Lo *lo, AstExpr *e, uint8_t *out_ty) {
     if (!e) {
         *out_ty = ATY_UNKNOWN;
@@ -1767,6 +1867,10 @@ static int32_t lower_expr(Lo *lo, AstExpr *e, uint8_t *out_ty) {
         return lower_enum_val(lo, e, out_ty);
     case AX_MATCH:
         return lower_match(lo, e, out_ty);
+    case AX_INDEX:
+        return lower_index(lo, e, out_ty);
+    case AX_SLICE:
+        return lower_slice(lo, e, out_ty);
     default:
         *out_ty = ATY_UNKNOWN;
         {

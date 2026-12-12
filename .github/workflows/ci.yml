@@ -97,6 +97,14 @@ jobs:
           ./build/gtc build tests/gt/floats.gt --target=i686-linux -o /tmp/floats32
           out="$(/tmp/floats32)"
           test "$out" = "$(printf '3.14\n2\n0.0015\n-0.5\n1e+20\n100\n1e-05\n3.75\n0.75\n3.375\n1.5\n3\ntrue\ntrue\ntrue\n-1.5\n3\n3\nfalse\ntrue\n3.75\n12.5664\n4\n点 { x: 1.5, y: 2.5 }\n数值::V(2.5)\n2.5\n2.5\n2\n2.75\n1.5\nmatched\n3.14159\ninf\nnan')"
+      - name: 字符串（Linux 原生输出断言）
+        run: |
+          ./build/gtc build tests/gt/strings.gt --target=x86_64-linux -o /tmp/str64
+          out="$(/tmp/str64)"
+          expect="$(printf 'hello world\n11\ntrue\ntrue\n104\n100\nhello\nworld\n42\n-7\ntrue\n3.5\n124\n5\nfalse\ntrue\nraw\\n$name\n0\n你好，世界\n1 + 2 = 3\nnested=43\nescaped=$name\ndollar $ end')"
+          test "$out" = "$expect"
+          ./build/gtc build tests/gt/strings.gt --target=i686-linux -o /tmp/str32
+          test "$(/tmp/str32)" = "$expect"
       - name: C 互操作（内嵌 TCC 目标文件 + LIR，原生运行）
         run: |
           printf 'int gt_add(int a,int b){return a+b;}\n' > /tmp/gtadd.c
@@ -221,6 +229,15 @@ jobs:
           ./build/gtc.exe build tests/gt/floats.gt --target=i686-win32 -o floats32.exe
           out="$(./floats32.exe)"
           test "$out" = "$(printf '3.14\n2\n0.0015\n-0.5\n1e+20\n100\n1e-05\n3.75\n0.75\n3.375\n1.5\n3\ntrue\ntrue\ntrue\n-1.5\n3\n3\nfalse\ntrue\n3.75\n12.5664\n4\n点 { x: 1.5, y: 2.5 }\n数值::V(2.5)\n2.5\n2.5\n2\n2.75\n1.5\nmatched\n3.14159\ninf\nnan')"
+      - name: 字符串（PE32+/PE32 原生输出断言）
+        shell: bash
+        run: |
+          ./build/gtc.exe build tests/gt/strings.gt --target=x86_64-win64 -o str64.exe
+          out="$(./str64.exe)"
+          expect="$(printf 'hello world\n11\ntrue\ntrue\n104\n100\nhello\nworld\n42\n-7\ntrue\n3.5\n124\n5\nfalse\ntrue\nraw\\n$name\n0\n你好，世界\n1 + 2 = 3\nnested=43\nescaped=$name\ndollar $ end')"
+          test "$out" = "$expect"
+          ./build/gtc.exe build tests/gt/strings.gt --target=i686-win32 -o str32.exe
+          test "$(./str32.exe)" = "$expect"
       - name: C 互操作（内嵌 TCC/COFF + LIR，原生运行）
         shell: bash
         run: |

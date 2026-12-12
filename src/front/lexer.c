@@ -45,6 +45,7 @@ const char *gt_tok_name(GtTok k) {
     case GT_TK_INT: return "整数";
     case GT_TK_FLOAT: return "浮点";
     case GT_TK_STRING: return "字符串";
+    case GT_TK_RAWSTRING: return "原始字符串";
     case GT_TK_FN: return "fn";
     case GT_TK_LET: return "let";
     case GT_TK_MUT: return "mut";
@@ -188,6 +189,7 @@ static char *lex_string(Lx *lx, char quote) {
             case '\\': gt_buf_u8(b, '\\'); break;
             case '"': gt_buf_u8(b, '"'); break;
             case '\'': gt_buf_u8(b, '\''); break;
+            case '$': gt_buf_u8(b, 0x01); break; /* 字面 $（避免插值） */
             case 'x': {
                 int h1, h2;
                 if (lx->pos + 2 < lx->len && (h1 = hex_val((unsigned char)lx->src[lx->pos + 1])) >= 0 &&
@@ -207,6 +209,44 @@ static char *lex_string(Lx *lx, char quote) {
             }
             lx->pos++;
             lx->col++;
+            continue;
+        }
+        if (c == '$' && lx->pos + 1 < lx->len && lx->src[lx->pos + 1] == '{') {
+            int depth = 1;
+            gt_buf_u8(b, '$');
+            gt_buf_u8(b, '{');
+            lx->pos += 2;
+            lx->col += 2;
+            while (lx->pos < lx->len && depth > 0) {
+                char d = lx->src[lx->pos];
+                if (d == '\n') break;
+                if (d == '"') {
+                    gt_buf_u8(b, (uint8_t)d);
+                    lx->pos++;
+                    lx->col++;
+                    while (lx->pos < lx->len) {
+                        char q = lx->src[lx->pos];
+                        if (q == '\\' && lx->pos + 1 < lx->len) {
+                            gt_buf_u8(b, (uint8_t)q);
+                            gt_buf_u8(b, (uint8_t)lx->src[lx->pos + 1]);
+                            lx->pos += 2;
+                            lx->col += 2;
+                            continue;
+                        }
+                        gt_buf_u8(b, (uint8_t)q);
+                        lx->pos++;
+                        lx->col++;
+                        if (q == '"') break;
+                    }
+                    continue;
+                }
+                if (d == '{') depth++;
+                else if (d == '}') depth--;
+                gt_buf_u8(b, (uint8_t)d);
+                lx->pos++;
+                lx->col++;
+            }
+            if (depth != 0) lx_error(lx, line, col, "字符串插值 ${...} 未闭合");
             continue;
         }
         gt_buf_u8(b, c);
@@ -390,6 +430,31 @@ bool gt_lex_all(const char *name, const char *src, GtTokens *out, int *errors) {
         }
         if (c >= '0' && c <= '9') {
             lex_number(&lx);
+            continue;
+        }
+        if (c == 'r' && lx.pos + 1 < lx.len && lx.src[lx.pos + 1] == '"') {
+            /* 原始字符串 r"..."：不解转义、不做插值 */
+            size_t start, n;
+            char *raw;
+            uint32_t tl = lx.line, tc = lx.col;
+            lx.pos += 2;
+            lx.col += 2;
+            start = lx.pos;
+            while (lx.pos < lx.len && lx.src[lx.pos] != '"' && lx.src[lx.pos] != '\n') {
+                lx.pos++;
+                lx.col++;
+            }
+            n = lx.pos - start;
+            raw = (char *)gt_xmalloc(n + 1);
+            memcpy(raw, lx.src + start, n);
+            raw[n] = '\0';
+            if (lx.pos < lx.len && lx.src[lx.pos] == '"') {
+                lx.pos++;
+                lx.col++;
+            } else {
+                lx_error(&lx, tl, tc, "原始字符串未闭合");
+            }
+            push_tok(&lx, GT_TK_RAWSTRING, tl, tc, raw, 0);
             continue;
         }
         if (is_ident_start(c)) {

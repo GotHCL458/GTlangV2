@@ -11,6 +11,7 @@ typedef enum GtTok {
     GT_TK_INT,
     GT_TK_FLOAT,
     GT_TK_STRING,
+    GT_TK_RAWSTRING,
     /* 关键字 */
     GT_TK_FN,
     GT_TK_LET,
@@ -159,6 +160,8 @@ typedef enum AstExprKind {
     AX_ENUMVAL,
     AX_MATCH,
     AX_FLOAT,
+    AX_INDEX,
+    AX_SLICE,
     AX_ERROR
 } AstExprKind;
 
@@ -291,6 +294,15 @@ typedef struct AstExpr {
             AstArm *arms;
             uint32_t narms;
         } match;
+        struct {
+            struct AstExpr *base;
+            struct AstExpr *index;
+        } index;
+        struct {
+            struct AstExpr *base;
+            struct AstExpr *lo;
+            struct AstExpr *hi;
+        } slice;
     } u;
 } AstExpr;
 

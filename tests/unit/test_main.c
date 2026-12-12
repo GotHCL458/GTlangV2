@@ -987,6 +987,12 @@ static void test_front_check(void) {
                                 "fn main() -> i64 { put(f(1.5))\n return 0 }\n") == 0);
     CHECK(gt_front_check_source("floatbad.gt",
                                 "fn main() -> i64 { return 1.5 + 1.0 }\n") > 0);
+    CHECK(gt_front_check_source("str.gt",
+                                "fn main() -> i64 { s := \"abc\"\n put(s + \"d\")\n put(len(s))\n"
+                                " put(s[1])\n put(s[1..3])\n put(str(42))\n put(int(\"7\"))\n return 0 }\n") == 0);
+    CHECK(gt_front_check_source("interp.gt",
+                                "fn main() -> i64 { n := 2\n put(\"x=${n + 1}, $n\")\n return 0 }\n") == 0);
+    CHECK(gt_front_check_source("rawstr.gt", "fn main() -> i64 { put(r\"a\\n$b\")\n return 0 }\n") == 0);
 }
 
 static void test_front_build(void) {
