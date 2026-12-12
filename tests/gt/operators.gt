@@ -1,0 +1,53 @@
+// 运算符重载：impl 中 add/sub/mul/div/rem/neg/eq/ne/lt/le/gt/ge
+struct 向量 {
+    x: i64,
+    y: i64
+}
+
+impl 向量 {
+    fn add(self, o: 向量) -> 向量 { 向量 { x: self.x + o.x, y: self.y + o.y } }
+    fn sub(self, o: 向量) -> 向量 { 向量 { x: self.x - o.x, y: self.y - o.y } }
+    fn mul(self, o: 向量) -> 向量 { 向量 { x: self.x * o.x, y: self.y * o.y } }
+    fn div(self, o: 向量) -> 向量 { 向量 { x: self.x / o.x, y: self.y / o.y } }
+    fn rem(self, o: 向量) -> 向量 { 向量 { x: self.x % o.x, y: self.y % o.y } }
+    fn neg(self) -> 向量 { 向量 { x: 0 - self.x, y: 0 - self.y } }
+    fn eq(self, o: 向量) -> bool { self.x == o.x && self.y == o.y }
+    fn ne(self, o: 向量) -> bool { self.x != o.x || self.y != o.y }
+    fn lt(self, o: 向量) -> bool { self.x < o.x && self.y < o.y }
+    fn le(self, o: 向量) -> bool { self.x <= o.x && self.y <= o.y }
+    fn gt(self, o: 向量) -> bool { self.x > o.x && self.y > o.y }
+    fn ge(self, o: 向量) -> bool { self.x >= o.x && self.y >= o.y }
+}
+
+struct 只有加法 {
+    v: i64
+}
+
+impl 只有加法 {
+    fn add(self, o: 只有加法) -> 只有加法 { 只有加法 { v: self.v + o.v } }
+    fn eq(self, o: 只有加法) -> bool { self.v == o.v }
+}
+
+fn main() {
+    a := 向量 { x: 1, y: 2 }
+    b := 向量 { x: 3, y: 4 }
+    put(a + b)
+    put(b - a)
+    put(a * b)
+    put(b / a)
+    put(b % a)
+    put(-a)
+    put(a == 向量 { x: 1, y: 2 })
+    put(a != b)
+    put(a < b)
+    put(a <= a)
+    put(b > a)
+    put(b >= b)
+    put((a + b) * a)
+
+    c := 只有加法 { v: 2 }
+    d := 只有加法 { v: 5 }
+    put(c + d)
+    put(c == 只有加法 { v: 2 })
+    put(c != d)
+}

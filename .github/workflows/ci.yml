@@ -159,6 +159,13 @@ jobs:
           test "$(/tmp/mod64)" = "$expect"
           ./build/gtc build tests/gt/modern.gt --target=i686-linux -o /tmp/mod32
           test "$(/tmp/mod32)" = "$expect"
+      - name: 运算符重载（Linux 原生输出断言）
+        run: |
+          expect="$(printf '向量 { x: 4, y: 6 }\n向量 { x: 2, y: 2 }\n向量 { x: 3, y: 8 }\n向量 { x: 3, y: 2 }\n向量 { x: 0, y: 0 }\n向量 { x: -1, y: -2 }\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\n向量 { x: 4, y: 12 }\n只有加法 { v: 7 }\ntrue\ntrue')"
+          ./build/gtc build tests/gt/operators.gt --target=x86_64-linux -o /tmp/opr64
+          test "$(/tmp/opr64)" = "$expect"
+          ./build/gtc build tests/gt/operators.gt --target=i686-linux -o /tmp/opr32
+          test "$(/tmp/opr32)" = "$expect"
       - name: C 互操作（内嵌 TCC 目标文件 + LIR，原生运行）
         run: |
           printf 'int gt_add(int a,int b){return a+b;}\n' > /tmp/gtadd.c
@@ -353,6 +360,14 @@ jobs:
           test "$(./mod64.exe)" = "$expect"
           ./build/gtc.exe build tests/gt/modern.gt --target=i686-win32 -o mod32.exe
           test "$(./mod32.exe)" = "$expect"
+      - name: 运算符重载（PE32+/PE32 原生输出断言）
+        shell: bash
+        run: |
+          expect="$(printf '向量 { x: 4, y: 6 }\n向量 { x: 2, y: 2 }\n向量 { x: 3, y: 8 }\n向量 { x: 3, y: 2 }\n向量 { x: 0, y: 0 }\n向量 { x: -1, y: -2 }\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\n向量 { x: 4, y: 12 }\n只有加法 { v: 7 }\ntrue\ntrue')"
+          ./build/gtc.exe build tests/gt/operators.gt --target=x86_64-win64 -o opr64.exe
+          test "$(./opr64.exe)" = "$expect"
+          ./build/gtc.exe build tests/gt/operators.gt --target=i686-win32 -o opr32.exe
+          test "$(./opr32.exe)" = "$expect"
       - name: C 互操作（内嵌 TCC/COFF + LIR，原生运行）
         shell: bash
         run: |

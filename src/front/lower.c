@@ -2447,31 +2447,22 @@ static int32_t pack_agg(Lo *lo, int32_t v, uint8_t ty, uint32_t srcslots) {
 }
 
 /* 通用用户函数调用：pre 为已求值的实参前缀（方法调用的 self） */
-static int32_t emit_call_sig(Lo *lo, FnSig *sig, AstExpr *e, int32_t *pre_v, uint8_t *pre_t,
-                             uint32_t npre, uint8_t *ty) {
+/* 已求值实参的用户函数调用（方法调用/运算符重载共用） */
+static int32_t emit_call_ready(Lo *lo, FnSig *sig, int32_t *vals, uint8_t *tys, uint32_t total, uint8_t *ty,
+                               uint16_t line, uint16_t col) {
     GtOperand ops[8];
-    int32_t vals[8];
-    uint8_t tys[8];
-    uint32_t i, total = npre + e->u.call.nargs;
+    uint32_t i;
     int32_t dst;
     if (total != sig->nparams) {
-        lerr(lo, e->line, e->col, "E601", "函数 `%s` 需要 %u 个参数，实际 %u 个", sig->name,
-             (unsigned)sig->nparams, (unsigned)total);
+        lerr(lo, line, col, "E601", "函数 `%s` 需要 %u 个参数，实际 %u 个", sig->name, (unsigned)sig->nparams,
+             (unsigned)total);
     }
     if (total > 7) {
-        lerr(lo, e->line, e->col, "E601", "当前后端最多支持 7 个实参");
+        lerr(lo, line, col, "E601", "当前后端最多支持 7 个实参");
         *ty = ATY_UNKNOWN;
         dst = new_vreg(lo);
         emit_move_imm(lo, dst, 0);
         return dst;
-    }
-    for (i = 0; i < npre; i++) {
-        vals[i] = pre_v[i];
-        tys[i] = pre_t[i];
-    }
-    for (i = 0; i < e->u.call.nargs; i++) {
-        tys[npre + i] = ATY_UNKNOWN;
-        vals[npre + i] = lower_expr(lo, e->u.call.args[i], &tys[npre + i]);
     }
     dst = new_vreg(lo);
     ops[0] = gt_op_vreg(dst, 8);
@@ -2481,8 +2472,8 @@ static int32_t emit_call_sig(Lo *lo, FnSig *sig, AstExpr *e, int32_t *pre_v, uin
         int32_t v = vals[i];
         if (is_multi_ty(want)) {
             if (tys[i] != ATY_UNKNOWN && tys[i] != want && !enum_family_compat(lo, want, tys[i])) {
-                lerr(lo, e->line, e->col, "E602", "参数 %u 期望 %s，实际 %s", (unsigned)(i + 1),
-                     ty_name(lo, want), ty_name(lo, tys[i]));
+                lerr(lo, line, col, "E602", "参数 %u 期望 %s，实际 %s", (unsigned)(i + 1), ty_name(lo, want),
+                     ty_name(lo, tys[i]));
             }
             v = pack_agg(lo, v, want, tys[i] != ATY_UNKNOWN ? ty_slots(lo, tys[i]) : ty_slots(lo, want));
         } else if (want != ATY_UNKNOWN && tys[i] != ATY_UNKNOWN && tys[i] != want &&
@@ -2492,7 +2483,7 @@ static int32_t emit_call_sig(Lo *lo, FnSig *sig, AstExpr *e, int32_t *pre_v, uin
             if (ok) {
                 v = cv;
             } else {
-                lerr(lo, e->line, e->col, "E602", "参数 %u 期望 %s，实际 %s", (unsigned)(i + 1), ty_name(lo, want),
+                lerr(lo, line, col, "E602", "参数 %u 期望 %s，实际 %s", (unsigned)(i + 1), ty_name(lo, want),
                      ty_name(lo, tys[i]));
             }
         }
@@ -2513,6 +2504,22 @@ static int32_t emit_call_sig(Lo *lo, FnSig *sig, AstExpr *e, int32_t *pre_v, uin
         return base;
     }
     return dst;
+}
+
+static int32_t emit_call_sig(Lo *lo, FnSig *sig, AstExpr *e, int32_t *pre_v, uint8_t *pre_t,
+                             uint32_t npre, uint8_t *ty) {
+    int32_t vals[8];
+    uint8_t tys[8];
+    uint32_t i, total = npre + e->u.call.nargs;
+    for (i = 0; i < npre; i++) {
+        vals[i] = pre_v[i];
+        tys[i] = pre_t[i];
+    }
+    for (i = 0; i < e->u.call.nargs; i++) {
+        tys[npre + i] = ATY_UNKNOWN;
+        vals[npre + i] = lower_expr(lo, e->u.call.args[i], &tys[npre + i]);
+    }
+    return emit_call_ready(lo, sig, vals, tys, total, ty, e->line, e->col);
 }
 
 /* 间接调用：h 为闭包句柄（slot0=函数指针） */
@@ -3385,8 +3392,51 @@ static int32_t lower_binary(Lo *lo, AstExpr *e, uint8_t *ty) {
             }
         }
         if (ATY_IS_STRUCT(lt) || ATY_IS_STRUCT(rt)) {
-            lerr(lo, e->line, e->col, "E203", "结构体暂不支持算术/比较运算（%s）",
-                 ty_name(lo, ATY_IS_STRUCT(lt) ? lt : rt));
+            uint8_t st = ATY_IS_STRUCT(lt) ? lt : rt;
+            StructDef *sd = struct_def_of_ty(lo, st);
+            const char *mname = NULL;
+            switch (op) {
+            case AB_ADD: mname = "add"; break;
+            case AB_SUB: mname = "sub"; break;
+            case AB_MUL: mname = "mul"; break;
+            case AB_DIV:
+            case AB_IDIV: mname = "div"; break;
+            case AB_MOD: mname = "rem"; break;
+            case AB_EQ: mname = "eq"; break;
+            case AB_NE: mname = "eq"; break;
+            case AB_LT: mname = "lt"; break;
+            case AB_LE: mname = "le"; break;
+            case AB_GT: mname = "gt"; break;
+            case AB_GE: mname = "ge"; break;
+            default: mname = NULL; break;
+            }
+            if (sd && mname) {
+                char qname[256];
+                FnSig *msig;
+                int32_t vals[2];
+                uint8_t tys[2];
+                snprintf(qname, sizeof(qname), "%s.%s", sd->name, mname);
+                msig = find_sig(lo, qname);
+                if (msig) {
+                    int32_t r;
+                    vals[0] = a;
+                    tys[0] = lt;
+                    if (msig->nparams > 1) {
+                        vals[1] = b;
+                        tys[1] = rt;
+                    }
+                    r = emit_call_ready(lo, msig, vals, tys, msig->nparams, ty, e->line, e->col);
+                    if (op == AB_NE && *ty == ATY_BOOL) {
+                        int32_t inv = new_vreg(lo);
+                        int32_t one = new_vreg(lo);
+                        emit_move_imm(lo, one, 1);
+                        emit_bin(lo, GT_OP_XOR, inv, r, one);
+                        return inv;
+                    }
+                    return r;
+                }
+            }
+            lerr(lo, e->line, e->col, "E203", "结构体暂不支持算术/比较运算（%s）", ty_name(lo, st));
             *ty = ATY_UNKNOWN;
             {
                 int32_t d = new_vreg(lo);
@@ -3444,6 +3494,22 @@ static int32_t lower_unary(Lo *lo, AstExpr *e, uint8_t *ty) {
         *ty = ATY_UNKNOWN;
         emit_move_imm(lo, dst, 0);
         return dst;
+    }
+    if (ATY_IS_STRUCT(st) && e->u.un.op == AU_NEG) {
+        StructDef *sd = struct_def_of_ty(lo, st);
+        char qname[256];
+        FnSig *msig;
+        if (sd) {
+            snprintf(qname, sizeof(qname), "%s.neg", sd->name);
+            msig = find_sig(lo, qname);
+            if (msig) {
+                int32_t vals[1];
+                uint8_t tys[1];
+                vals[0] = v;
+                tys[0] = st;
+                return emit_call_ready(lo, msig, vals, tys, msig->nparams, ty, e->line, e->col);
+            }
+        }
     }
     if (st == ATY_STR || ATY_IS_STRUCT(st) || ATY_IS_ENUM(st)) {
         lerr(lo, e->line, e->col, "E203", "%s暂不支持一元运算",

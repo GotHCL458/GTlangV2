@@ -207,6 +207,17 @@ if [[ "$modern_out" != "$modern_expect" ]]; then
 fi
 rm -f "./build/modern_demo${EXE}"
 
+echo "[test] frontend operators (impl add/sub/mul/div/rem/neg/eq/ne/lt/le/gt/ge)"
+"./build/gtc${EXE}" build tests/gt/operators.gt -o "./build/operators_demo${EXE}"
+operators_out="$("./build/operators_demo${EXE}")"
+operators_expect="$(printf '向量 { x: 4, y: 6 }\n向量 { x: 2, y: 2 }\n向量 { x: 3, y: 8 }\n向量 { x: 3, y: 2 }\n向量 { x: 0, y: 0 }\n向量 { x: -1, y: -2 }\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\n向量 { x: 4, y: 12 }\n只有加法 { v: 7 }\ntrue\ntrue')"
+if [[ "$operators_out" != "$operators_expect" ]]; then
+  echo "[test] FAIL: operators 输出不匹配" >&2
+  printf '%s\n' "$operators_out" >&2
+  exit 1
+fi
+rm -f "./build/operators_demo${EXE}"
+
 echo "[test] embedded tcc assertion"
 if [[ -f vendor/tinycc/libtcc.a ]]; then
   grep -q "TinyCC" <<<"$doctor_out" || { echo "[test] FAIL: embedded tcc expected but not reported" >&2; exit 1; }

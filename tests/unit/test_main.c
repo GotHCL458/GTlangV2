@@ -1054,6 +1054,13 @@ static void test_front_check(void) {
                                 " v := f(0)\n put(v?.n ?? \"空\")\n"
                                 " match u { Some(x) => put(x.n), None => put(\"无\") }\n"
                                 " return 0 }\n") == 0);
+    CHECK(gt_front_check_source("opover.gt",
+                                "struct V { x: i64 }\n"
+                                "impl V {\n fn add(self, o: V) -> V { V { x: self.x + o.x } }\n"
+                                " fn neg(self) -> V { V { x: 0 - self.x } }\n"
+                                " fn eq(self, o: V) -> bool { self.x == o.x }\n}\n"
+                                "fn main() -> i64 { a := V { x: 1 }\n b := V { x: 2 }\n"
+                                " c := a + b\n put(c)\n put(-a)\n put(a == b)\n put(a != b)\n return 0 }\n") == 0);
 }
 
 static void test_front_build(void) {
