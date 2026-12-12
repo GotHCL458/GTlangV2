@@ -126,6 +126,18 @@ jobs:
           test "$(/tmp/bi64)" = "$expect"
           ./build/gtc build tests/gt/builtins.gt --target=i686-linux -o /tmp/bi32
           test "$(/tmp/bi32)" = "$expect"
+      - name: Option/Result 与异常（Linux 原生输出断言）
+        run: |
+          opts="$(printf 'Result::Ok(5)\nResult::Err(不是偶数)\nResult::Ok(104)\nResult::Err(不是偶数)\nOption::Some(5)\nOption::None\n5\n42\ntrue\nfalse\ntrue\ntrue\nfalse\n6\n6\nOption::Some(20)\nOption::None')"
+          errs="$(printf '清理\n10\n捕获 负数：-3\n清理\n-1\n内层正常\n内层处理 内层错误\n外层处理 外层错误\n正常路径\n总会执行\n完成')"
+          ./build/gtc build tests/gt/options.gt --target=x86_64-linux -o /tmp/opt64
+          test "$(/tmp/opt64)" = "$opts"
+          ./build/gtc build tests/gt/options.gt --target=i686-linux -o /tmp/opt32
+          test "$(/tmp/opt32)" = "$opts"
+          ./build/gtc build tests/gt/errors.gt --target=x86_64-linux -o /tmp/err64
+          test "$(/tmp/err64)" = "$errs"
+          ./build/gtc build tests/gt/errors.gt --target=i686-linux -o /tmp/err32
+          test "$(/tmp/err32)" = "$errs"
       - name: C 互操作（内嵌 TCC 目标文件 + LIR，原生运行）
         run: |
           printf 'int gt_add(int a,int b){return a+b;}\n' > /tmp/gtadd.c
@@ -283,6 +295,19 @@ jobs:
           test "$(./bi64.exe)" = "$expect"
           ./build/gtc.exe build tests/gt/builtins.gt --target=i686-win32 -o bi32.exe
           test "$(./bi32.exe)" = "$expect"
+      - name: Option/Result 与异常（PE32+/PE32 原生输出断言）
+        shell: bash
+        run: |
+          opts="$(printf 'Result::Ok(5)\nResult::Err(不是偶数)\nResult::Ok(104)\nResult::Err(不是偶数)\nOption::Some(5)\nOption::None\n5\n42\ntrue\nfalse\ntrue\ntrue\nfalse\n6\n6\nOption::Some(20)\nOption::None')"
+          errs="$(printf '清理\n10\n捕获 负数：-3\n清理\n-1\n内层正常\n内层处理 内层错误\n外层处理 外层错误\n正常路径\n总会执行\n完成')"
+          ./build/gtc.exe build tests/gt/options.gt --target=x86_64-win64 -o opt64.exe
+          test "$(./opt64.exe)" = "$opts"
+          ./build/gtc.exe build tests/gt/options.gt --target=i686-win32 -o opt32.exe
+          test "$(./opt32.exe)" = "$opts"
+          ./build/gtc.exe build tests/gt/errors.gt --target=x86_64-win64 -o err64.exe
+          test "$(./err64.exe)" = "$errs"
+          ./build/gtc.exe build tests/gt/errors.gt --target=i686-win32 -o err32.exe
+          test "$(./err32.exe)" = "$errs"
       - name: C 互操作（内嵌 TCC/COFF + LIR，原生运行）
         shell: bash
         run: |

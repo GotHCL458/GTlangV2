@@ -152,6 +152,28 @@ if [[ "$builtins_out" != "$builtins_expect" ]]; then
 fi
 rm -f "./build/builtins_demo${EXE}"
 
+echo "[test] frontend options (Option/Result, ? propagation, ??, in, pipe)"
+"./build/gtc${EXE}" build tests/gt/options.gt -o "./build/options_demo${EXE}"
+options_out="$("./build/options_demo${EXE}")"
+options_expect="$(printf 'Result::Ok(5)\nResult::Err(不是偶数)\nResult::Ok(104)\nResult::Err(不是偶数)\nOption::Some(5)\nOption::None\n5\n42\ntrue\nfalse\ntrue\ntrue\nfalse\n6\n6\nOption::Some(20)\nOption::None')"
+if [[ "$options_out" != "$options_expect" ]]; then
+  echo "[test] FAIL: options 输出不匹配" >&2
+  printf '%s\n' "$options_out" >&2
+  exit 1
+fi
+rm -f "./build/options_demo${EXE}"
+
+echo "[test] frontend errors (try/expt/fily/throw)"
+"./build/gtc${EXE}" build tests/gt/errors.gt -o "./build/errors_demo${EXE}"
+errors_out="$("./build/errors_demo${EXE}")"
+errors_expect="$(printf '清理\n10\n捕获 负数：-3\n清理\n-1\n内层正常\n内层处理 内层错误\n外层处理 外层错误\n正常路径\n总会执行\n完成')"
+if [[ "$errors_out" != "$errors_expect" ]]; then
+  echo "[test] FAIL: errors 输出不匹配" >&2
+  printf '%s\n' "$errors_out" >&2
+  exit 1
+fi
+rm -f "./build/errors_demo${EXE}"
+
 echo "[test] embedded tcc assertion"
 if [[ -f vendor/tinycc/libtcc.a ]]; then
   grep -q "TinyCC" <<<"$doctor_out" || { echo "[test] FAIL: embedded tcc expected but not reported" >&2; exit 1; }

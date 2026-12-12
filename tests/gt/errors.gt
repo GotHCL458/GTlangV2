@@ -1,0 +1,49 @@
+// 异常：try / expt / fily / throw（含 return 与嵌套）
+fn 检查(n: i64) -> i64 {
+    try {
+        if n < 0 {
+            throw "负数：" + str(n)
+        }
+        return n * 2
+    } expt e {
+        put("捕获 $e")
+        return -1
+    } fily {
+        put("清理")
+    }
+}
+
+fn 两层(n: i64) -> str {
+    try {
+        try {
+            if n == 0 {
+                throw "内层错误"
+            }
+            return "内层正常"
+        } expt e {
+            put("内层处理 $e")
+            throw "外层错误"
+        }
+    } expt e2 {
+        return "外层处理 $e2"
+    }
+}
+
+fn 无异常() -> str {
+    try {
+        put("正常路径")
+    } expt e {
+        put("不会到这里")
+    } fily {
+        put("总会执行")
+    }
+    return "完成"
+}
+
+fn main() {
+    put(检查(5))
+    put(检查(-3))
+    put(两层(1))
+    put(两层(0))
+    put(无异常())
+}

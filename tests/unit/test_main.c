@@ -1024,6 +1024,19 @@ static void test_front_check(void) {
                                 "fn main() -> i64 { return abs(-3) + min(1, 2) + max(3, 4) }\n") == 0);
     CHECK(gt_front_check_source("defer.gt",
                                 "fn main() -> i64 { defer put(\"b\")\n put(\"a\")\n return 0 }\n") == 0);
+    CHECK(gt_front_check_source("result.gt",
+                                "fn f(n: i64) -> Result { if n > 0 { Ok(n) } else { Err(\"x\") } }\n"
+                                "fn g(n: i64) -> Result { v := f(n)?\n Ok(v + 1) }\n"
+                                "fn main() -> i64 { a := g(1)\n put(a)\n o := None\n put(o ?? 7)\n"
+                                " return 0 }\n") == 0);
+    CHECK(gt_front_check_source("try.gt",
+                                "fn main() -> i64 { try { throw \"e\" } expt e { put(e) }"
+                                " fily { put(\"done\") }\n return 0 }\n") == 0);
+    CHECK(gt_front_check_source("thin.gt",
+                                "fn main() -> i64 { xs := [1, 2]\n put(1 in xs)\n"
+                                " put(xs |> len)\n return 0 }\n") == 0);
+    CHECK(gt_front_check_source("throwout.gt",
+                                "fn main() -> i64 { throw \"e\"\n return 0 }\n") > 0);
 }
 
 static void test_front_build(void) {

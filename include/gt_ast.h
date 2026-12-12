@@ -102,6 +102,7 @@ typedef enum GtTok {
     GT_TK_QUESTION,
     GT_TK_QUESTIONDOT,
     GT_TK_QUESTIONQUESTION,
+    GT_TK_PIPE2, /* |> 管道 */
     GT_TK_COUNT
 } GtTok;
 
@@ -170,6 +171,7 @@ typedef enum AstExprKind {
     AX_LISTLIT,
     AX_COMPREH,
     AX_RANGE,
+    AX_TRYPROP,
     AX_ERROR
 } AstExprKind;
 
@@ -192,7 +194,9 @@ typedef enum AstBinOp {
     AB_GT,
     AB_GE,
     AB_LAND,
-    AB_LOR
+    AB_LOR,
+    AB_COALESCE,
+    AB_IN
 } AstBinOp;
 
 typedef enum AstUnOp { AU_NEG = 0, AU_NOT, AU_BNOT } AstUnOp;
@@ -328,6 +332,9 @@ typedef struct AstExpr {
         struct {
             struct AstExpr *lo, *hi;
         } rng;
+        struct {
+            struct AstExpr *sub;
+        } tryp;
     } u;
 } AstExpr;
 
@@ -351,7 +358,9 @@ typedef enum AstStmtKind {
     AS_DOWHILE,
     AS_LETTUP,
     AS_MULTI,
-    AS_DEFER
+    AS_DEFER,
+    AS_TRY,
+    AS_THROW
 } AstStmtKind;
 
 typedef struct AstStmt {
@@ -449,6 +458,18 @@ typedef struct AstStmt {
             uint32_t nvals;
         } multi;
         struct AstExpr *deferx;
+        struct {
+            struct AstStmt **body;
+            uint32_t nbody;
+            char *bind; /* expt 绑定名，可为 NULL */
+            struct AstStmt **expt_body;
+            uint32_t nexpt;
+            uint8_t has_expt;
+            struct AstStmt **fily_body;
+            uint32_t nfily;
+            uint8_t has_fily;
+        } tryx;
+        struct AstExpr *throwx;
         struct AstExpr *expr;
     } u;
 } AstStmt;

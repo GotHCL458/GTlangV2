@@ -105,6 +105,7 @@ const char *gt_tok_name(GtTok k) {
     case GT_TK_PERCENTEQ: return "%=";
     case GT_TK_AMPEQ: return "&=";
     case GT_TK_PIPEEQ: return "|=";
+    case GT_TK_PIPE2: return "|>";
     case GT_TK_CARETEQ: return "^=";
     case GT_TK_SHLEQ: return "<<=";
     case GT_TK_SHREQ: return ">>=";
@@ -488,7 +489,7 @@ bool gt_lex_all(const char *name, const char *src, GtTokens *out, int *errors) {
                 {"%=", GT_TK_PERCENTEQ}, {"&=", GT_TK_AMPEQ}, {"|=", GT_TK_PIPEEQ}, {"^=", GT_TK_CARETEQ},
                 {"++", GT_TK_PLUSPLUS}, {"--", GT_TK_MINUSMINUS}, {"->", GT_TK_ARROW}, {"=>", GT_TK_FATARROW},
                 {"::", GT_TK_COLONCOLON}, {":=", GT_TK_COLONEQ}, {"..", GT_TK_DOTDOT}, {"?.", GT_TK_QUESTIONDOT},
-                {"??", GT_TK_QUESTIONQUESTION}, {"//", GT_TK_SLASHSLASH},
+                {"??", GT_TK_QUESTIONQUESTION}, {"//", GT_TK_SLASHSLASH}, {"|>", GT_TK_PIPE2},
             };
             size_t k, oi;
             bool matched = false;

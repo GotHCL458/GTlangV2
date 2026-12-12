@@ -1,0 +1,63 @@
+// Option / Result、? 传播、?? 空合并、in 成员测试、管道
+fn 一半(n: i64) -> Result {
+    if n % 2 != 0 {
+        return Err("不是偶数")
+    }
+    return Ok(n / 2)
+}
+
+fn 取偶数(n: i64) -> Result {
+    v := 一半(n)?
+    return Ok(v + 100)
+}
+
+fn 查找(xs: list[i64], k: i64) -> Option {
+    for v in xs {
+        if v == k {
+            return Some(v * 10)
+        }
+    }
+    return None
+}
+
+fn 加一(x: i64) -> i64 {
+    x + 1
+}
+
+fn 加(a: i64, b: i64) -> i64 {
+    a + b
+}
+
+fn main() {
+    a := 一半(10)
+    put(a)
+    b := 一半(7)
+    put(b)
+    put(取偶数(8))
+    put(取偶数(9))
+
+    o := Some(5)
+    put(o)
+    n := None
+    put(n)
+
+    put(o ?? 0)
+    put(n ?? 42)
+
+    xs := [1, 2, 3]
+    put(3 in xs)
+    put(4 in xs)
+    s := set()
+    insert(s, 9)
+    put(9 in s)
+    m := map()
+    m["k"] = 1
+    put("k" in m)
+    put("z" in m)
+
+    put(5 |> 加一)
+    put(5 |> 加(1))
+
+    put(查找(xs, 2))
+    put(查找(xs, 5))
+}

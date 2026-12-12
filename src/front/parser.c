@@ -244,12 +244,41 @@ static AstType parse_type(Ps *p, char **out_name) {
         if (out_name) *out_name = dup_text(buf);
         return ATY_OTHER;
     }
-    if (at(p, GT_TK_LBRACKET) || at(p, GT_TK_PIPE) || at(p, GT_TK_QUESTION)) {
+    if (at(p, GT_TK_QUESTION)) {
+        /* ?T → Option[T] */
+        advance(p);
+        {
+            char *sub = NULL;
+            AstType st = parse_type(p, &sub);
+            (void)st;
+            free(sub);
+        }
+        if (out_name) *out_name = dup_text("Option");
+        return ATY_OTHER;
+    }
+    if (at(p, GT_TK_LBRACKET) || at(p, GT_TK_PIPE)) {
         perr_unsupported(p, "复合类型");
         return ATY_OTHER;
     }
     if (t->kind != GT_TK_IDENT) {
         perr(p, t, "期望类型名，实际是 %s", gt_tok_name((GtTok)t->kind));
+        return ATY_OTHER;
+    }
+    if ((strcmp(t->text, "Option") == 0 || strcmp(t->text, "option") == 0 ||
+         strcmp(t->text, "Result") == 0 || strcmp(t->text, "result") == 0) &&
+        peek(p, 1)->kind == GT_TK_LBRACKET) {
+        const char *canon = (t->text[0] == 'O' || t->text[0] == 'o') ? "Option" : "Result";
+        advance(p);
+        advance(p);
+        {
+            int depth = 1;
+            while (depth > 0 && !at(p, GT_TK_EOF)) {
+                if (at(p, GT_TK_LBRACKET)) depth++;
+                else if (at(p, GT_TK_RBRACKET)) depth--;
+                advance(p);
+            }
+        }
+        if (out_name) *out_name = dup_text(canon);
         return ATY_OTHER;
     }
     if ((strcmp(t->text, "list") == 0 || strcmp(t->text, "List") == 0) && peek(p, 1)->kind == GT_TK_LBRACKET) {
@@ -300,25 +329,27 @@ static AstType parse_type(Ps *p, char **out_name) {
 
 static int bin_prec(GtTok k) {
     switch (k) {
-    case GT_TK_OROR: return 1;
-    case GT_TK_ANDAND: return 2;
-    case GT_TK_PIPE: return 3;
-    case GT_TK_CARET: return 4;
-    case GT_TK_AMP: return 5;
+    case GT_TK_QUESTIONQUESTION: return 1;
+    case GT_TK_OROR: return 2;
+    case GT_TK_ANDAND: return 3;
+    case GT_TK_PIPE: return 4;
+    case GT_TK_CARET: return 5;
+    case GT_TK_AMP: return 6;
     case GT_TK_EQ:
-    case GT_TK_NE: return 6;
+    case GT_TK_NE: return 7;
+    case GT_TK_IN: return 7;
     case GT_TK_LT:
     case GT_TK_LE:
     case GT_TK_GT:
-    case GT_TK_GE: return 7;
+    case GT_TK_GE: return 8;
     case GT_TK_SHL:
-    case GT_TK_SHR: return 8;
+    case GT_TK_SHR: return 9;
     case GT_TK_PLUS:
-    case GT_TK_MINUS: return 9;
+    case GT_TK_MINUS: return 10;
     case GT_TK_STAR:
     case GT_TK_SLASH:
     case GT_TK_SLASHSLASH:
-    case GT_TK_PERCENT: return 10;
+    case GT_TK_PERCENT: return 11;
     default: return 0;
     }
 }
@@ -344,6 +375,8 @@ static uint8_t bin_op(GtTok k) {
     case GT_TK_GE: return AB_GE;
     case GT_TK_ANDAND: return AB_LAND;
     case GT_TK_OROR: return AB_LOR;
+    case GT_TK_QUESTIONQUESTION: return AB_COALESCE;
+    case GT_TK_IN: return AB_IN;
     default: return AB_ADD;
     }
 }
@@ -1074,8 +1107,11 @@ static AstExpr *parse_postfix(Ps *p) {
             return NULL;
         }
         if (t->kind == GT_TK_QUESTION) {
-            perr_unsupported(p, "? 错误传播");
-            return NULL;
+            GtToken *qm = advance(p);
+            AstExpr *tr = new_expr(AX_TRYPROP, qm->line, qm->col);
+            tr->u.tryp.sub = e;
+            e = tr;
+            continue;
         }
         if (t->kind == GT_TK_COLONCOLON && e->kind == AX_IDENT) {
             GtToken *cc = advance(p);
@@ -1141,13 +1177,41 @@ static AstExpr *parse_expr(Ps *p, int min_prec) {
         if (prec == 0 || prec < min_prec) break;
         if (t->starts_line && is_line_breaker((GtTok)t->kind)) break;
         advance(p);
-        rhs = parse_expr(p, prec + 1);
+        /* ?? 右结合：a ?? b ?? c = a ?? (b ?? c) */
+        rhs = parse_expr(p, t->kind == GT_TK_QUESTIONQUESTION ? prec : prec + 1);
         if (!rhs) return NULL;
         bin = new_expr(AX_BINARY, t->line, t->col);
         bin->u.bin.op = bin_op((GtTok)t->kind);
         bin->u.bin.l = lhs;
         bin->u.bin.r = rhs;
         lhs = bin;
+    }
+    /* 管道 l |> f / l |> f(a) → f(l) / f(l, a) */
+    if (at(p, GT_TK_PIPE2) && min_prec <= 1) {
+        while (at(p, GT_TK_PIPE2)) {
+            GtToken *pt = advance(p);
+            AstExpr *rhs = parse_unary(p);
+            AstExpr *call;
+            if (!rhs) return NULL;
+            call = new_expr(AX_CALL, pt->line, pt->col);
+            if (rhs->kind == AX_CALL) {
+                uint32_t i, n = rhs->u.call.nargs;
+                call->u.call.callee = rhs->u.call.callee;
+                rhs->u.call.callee = NULL;
+                call->u.call.args = (AstExpr **)gt_xmalloc(sizeof(AstExpr *) * (n + 1));
+                call->u.call.args[0] = lhs;
+                for (i = 0; i < n; i++) call->u.call.args[i + 1] = rhs->u.call.args[i];
+                call->u.call.nargs = n + 1;
+                free(rhs->u.call.args);
+                free(rhs);
+            } else {
+                call->u.call.callee = rhs;
+                call->u.call.args = (AstExpr **)gt_xmalloc(sizeof(AstExpr *));
+                call->u.call.args[0] = lhs;
+                call->u.call.nargs = 1;
+            }
+            lhs = call;
+        }
     }
     if (min_prec == 0 && !p->no_cond_if && at(p, GT_TK_IF) && !cur(p)->starts_line) {
         GtToken *kw = advance(p);
@@ -1463,12 +1527,53 @@ static AstStmt *parse_stmt(Ps *p) {
         return s->u.dowhile.cond ? s : NULL;
     }
     case GT_TK_THROW:
-    case GT_TK_RAISE:
-        perr_unsupported(p, "异常抛出 throw/raise");
-        return NULL;
-    case GT_TK_TRY:
-        perr_unsupported(p, "try 异常处理");
-        return NULL;
+    case GT_TK_RAISE: {
+        AstStmt *s = new_stmt(AS_THROW, t->line, t->col);
+        advance(p);
+        s->u.throwx = parse_expr(p, 0);
+        return s->u.throwx ? s : NULL;
+    }
+    case GT_TK_TRY: {
+        AstStmt *s = new_stmt(AS_TRY, t->line, t->col);
+        AstStmt *blk;
+        advance(p);
+        blk = parse_block(p);
+        if (!blk) return NULL;
+        s->u.tryx.body = blk->u.block.body;
+        s->u.tryx.nbody = blk->u.block.nbody;
+        free(blk);
+        if (accept(p, GT_TK_EXPT) || accept(p, GT_TK_EXCEPT)) {
+            if (at(p, GT_TK_IDENT)) {
+                s->u.tryx.bind = dup_text(cur(p)->text);
+                advance(p);
+            }
+            if (accept(p, GT_TK_IF)) {
+                /* 守卫：解析后丢弃（当前实现不参与分支选择） */
+                AstExpr *guard = parse_expr(p, 0);
+                if (!guard) return NULL;
+                free_expr(guard);
+            }
+            blk = parse_block(p);
+            if (!blk) return NULL;
+            s->u.tryx.expt_body = blk->u.block.body;
+            s->u.tryx.nexpt = blk->u.block.nbody;
+            s->u.tryx.has_expt = 1;
+            free(blk);
+        }
+        if (accept(p, GT_TK_FILY) || accept(p, GT_TK_FINALLY)) {
+            blk = parse_block(p);
+            if (!blk) return NULL;
+            s->u.tryx.fily_body = blk->u.block.body;
+            s->u.tryx.nfily = blk->u.block.nbody;
+            s->u.tryx.has_fily = 1;
+            free(blk);
+        }
+        if (!s->u.tryx.has_expt && !s->u.tryx.has_fily) {
+            perr(p, t, "try 需要 expt 或 fily 分支");
+            return NULL;
+        }
+        return s;
+    }
     case GT_TK_EXTERN:
         perr_unsupported(p, "extern 块");
         return NULL;
@@ -1978,6 +2083,15 @@ static void free_body(AstStmt **body, uint32_t n) {
         case AS_DEFER:
             free_expr(s->u.deferx);
             break;
+        case AS_THROW:
+            free_expr(s->u.throwx);
+            break;
+        case AS_TRY:
+            free_body(s->u.tryx.body, s->u.tryx.nbody);
+            free(s->u.tryx.bind);
+            free_body(s->u.tryx.expt_body, s->u.tryx.nexpt);
+            free_body(s->u.tryx.fily_body, s->u.tryx.nfily);
+            break;
         case AS_EXPR:
             free_expr(s->u.expr);
             break;
@@ -2124,6 +2238,9 @@ static void free_expr(AstExpr *e) {
     case AX_RANGE:
         free_expr(e->u.rng.lo);
         free_expr(e->u.rng.hi);
+        break;
+    case AX_TRYPROP:
+        free_expr(e->u.tryp.sub);
         break;
     default:
         break;

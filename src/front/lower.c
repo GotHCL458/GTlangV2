@@ -93,6 +93,16 @@ typedef struct Lo {
     int in_func;
     AstExpr **defers; /* defer 语句（LIFO 于返回前执行） */
     uint32_t ndefers, capdefers;
+    struct {
+        int32_t thrown;
+        PList throws; /* throw 跳转点，handler 块创建后补齐 */
+    } trys[32];
+    int ntrys;
+    struct {
+        AstStmt **body;
+        uint32_t n;
+    } filys[32];
+    int nfilys;
 } Lo;
 
 static int64_t f64_to_bits(double d);
@@ -508,6 +518,14 @@ static uint8_t resolve_type(Lo *lo, uint8_t ty, const char *name, uint16_t line,
     if (ty == ATY_F64 || ty == ATY_F32) g_used_floats = 1;
     if (!name) return ty;
     if (name[0] == '(') return resolve_tuple_name(lo, name, line, col);
+    if (strcmp(name, "Result") == 0 || strncmp(name, "Result[", 7) == 0) {
+        idx = find_enum_idx(lo, "Result");
+        if (idx >= 0) return (uint8_t)(ATY_ENUM_BASE + idx);
+    }
+    if (strcmp(name, "Option") == 0 || strncmp(name, "Option[", 7) == 0 || name[0] == '?') {
+        idx = find_enum_idx(lo, "Option");
+        if (idx >= 0) return (uint8_t)(ATY_ENUM_BASE + idx);
+    }
     if (strncmp(name, "list[", 5) == 0 || strncmp(name, "set[", 4) == 0 || strncmp(name, "map[", 4) == 0 ||
         strncmp(name, "arr[", 4) == 0) {
         return resolve_container_name(lo, name, line, col);
@@ -832,6 +850,13 @@ static void emit_defers(Lo *lo) {
         AstExpr *e = lo->defers[--i];
         lower_expr(lo, e, &t);
     }
+}
+
+/* 返回前执行所有已进入的 fily（内层优先），再执行 defer */
+static void emit_exit_handlers(Lo *lo) {
+    int i;
+    for (i = lo->nfilys - 1; i >= 0; i--) lower_body(lo, lo->filys[i].body, lo->filys[i].n, 1);
+    emit_defers(lo);
 }
 
 static GtCond inv_cond(GtCond c) {
@@ -2037,6 +2062,33 @@ static int32_t lower_call(Lo *lo, AstExpr *e, uint8_t *ty) {
             return conv_error(lo, e, ty, "range 需要 1 或 2 个实参");
         }
         if (strcmp(nm, "sum") == 0) return lower_sum(lo, e, ty);
+        if (strcmp(nm, "Some") == 0 || strcmp(nm, "Ok") == 0 || strcmp(nm, "Err") == 0) {
+            const char *ename = strcmp(nm, "Some") == 0 ? "Option" : "Result";
+            int ei = find_enum_idx(lo, ename);
+            int32_t base;
+            uint8_t at = ATY_UNKNOWN;
+            int32_t v;
+            uint32_t slots;
+            if (ei < 0) return conv_error(lo, e, ty, "内建 Option/Result 未安装");
+            if (nargs != 1) return conv_error(lo, e, ty, "构造器需要 1 个实参");
+            v = lower_expr(lo, e->u.call.args[0], &at);
+            if (is_multi_ty(at)) return conv_error(lo, e, ty, "Option/Result 载荷暂不支持聚合类型");
+            slots = 1 + lo->enums[ei].max_payload;
+            base = alloc_fields(lo, slots);
+            {
+                /* 首次构造时记录载荷类型，供 put 打印使用 */
+                int vi = strcmp(nm, "Err") == 0 ? 1 : 0;
+                VariantDef *vd = &lo->enums[ei].variants[vi];
+                if (vd->nparams > 0 && vd->ptypes[0] == ATY_UNKNOWN && at != ATY_UNKNOWN) {
+                    vd->ptypes[0] = at;
+                }
+            }
+            emit_move_imm(lo, base, strcmp(nm, "Err") == 0 ? 1 : 0);
+            emit_move_imm(lo, base + 1, 0);
+            emit_move(lo, base + 1, v);
+            *ty = (uint8_t)(ATY_ENUM_BASE + ei);
+            return base;
+        }
         if (strcmp(nm, "abs") == 0) {
             uint8_t t = ATY_UNKNOWN;
             int32_t v;
@@ -2550,6 +2602,52 @@ static int32_t lower_binary(Lo *lo, AstExpr *e, uint8_t *ty) {
     uint8_t lt = ATY_UNKNOWN, rt = ATY_UNKNOWN;
     int32_t a = lower_expr(lo, e->u.bin.l, &lt);
 
+    if (op == AB_IN) {
+        int32_t b = lower_expr(lo, e->u.bin.r, &rt);
+        *ty = ATY_BOOL;
+        if (is_list_ty(rt)) return call_rt2(lo, "__gt_list_has", b, a);
+        if (is_set_ty(rt)) return call_rt2(lo, "__gt_set_has", b, a);
+        if (is_map_ty(rt)) return call_rt2(lo, "__gt_map_has", b, a);
+        lerr(lo, e->line, e->col, "E203", "in 只支持 list/set/map，实际是 %s", ty_name(lo, rt));
+        {
+            int32_t d = new_vreg(lo);
+            emit_move_imm(lo, d, 0);
+            return d;
+        }
+    }
+    if (op == AB_COALESCE) {
+        PList else_pl, end_pl;
+        uint32_t some_b, none_b, end_b;
+        int32_t dst = new_vreg(lo);
+        int32_t b;
+        memset(&else_pl, 0, sizeof(else_pl));
+        memset(&end_pl, 0, sizeof(end_pl));
+        if (!ATY_IS_ENUM(lt)) {
+            lerr(lo, e->line, e->col, "E203", "?? 只适用于 Option，实际是 %s", ty_name(lo, lt));
+        }
+        {
+            int32_t z = new_vreg(lo);
+            emit_move_imm(lo, z, 0);
+            /* tag == 0（Some）继续，否则走右值 */
+            emit_cmp_jcc_pending(lo, a, z, GT_CC_NE, &else_pl);
+        }
+        some_b = mkblock(lo);
+        gb(lo, some_b);
+        emit_move(lo, dst, a + 1);
+        if (!lo->cur_term) emit_jmp_pending(lo, &end_pl);
+        none_b = mkblock(lo);
+        plist_patch(lo, &else_pl, none_b);
+        gb(lo, none_b);
+        b = lower_expr(lo, e->u.bin.r, &rt);
+        emit_move(lo, dst, b);
+        if (!lo->cur_term) emit_jmp_pending(lo, &end_pl);
+        end_b = mkblock(lo);
+        plist_patch(lo, &end_pl, end_b);
+        gb(lo, end_b);
+        *ty = rt != ATY_UNKNOWN ? rt : ATY_UNKNOWN;
+        return dst;
+    }
+
     if (op == AB_LAND || op == AB_LOR) {
         if (lt != ATY_BOOL && lt != ATY_UNKNOWN) {
             lerr(lo, e->line, e->col, "E201", "逻辑运算符要求 bool，实际是 %s", ty_name(lo, lt));
@@ -2867,6 +2965,47 @@ static int32_t lower_slice(Lo *lo, AstExpr *e, uint8_t *ty) {
     }
 }
 
+/* ? 传播：Some/Ok 取载荷；None/Err 直接把当前枚举值作为函数返回值 */
+static int32_t lower_tryprop(Lo *lo, AstExpr *e, uint8_t *ty) {
+    uint8_t st = ATY_UNKNOWN;
+    EnumDef *ed;
+    int32_t v = lower_expr(lo, e->u.tryp.sub, &st);
+    uint8_t ret_ty;
+    ed = enum_def_of_ty(lo, st);
+    if (!ed || ed->nvariants < 2) {
+        lerr(lo, e->line, e->col, "E203", "? 只能用于 Option/Result，实际是 %s", ty_name(lo, st));
+        *ty = ATY_UNKNOWN;
+        {
+            int32_t d = new_vreg(lo);
+            emit_move_imm(lo, d, 0);
+            return d;
+        }
+    }
+    ret_ty = (lo->has_ret_ann && lo->ret_ty != ATY_UNKNOWN) ? lo->ret_ty : st;
+    if (lo->has_ret_ann && lo->ret_ty != ATY_UNKNOWN && lo->ret_ty != st) {
+        lerr(lo, e->line, e->col, "E201", "? 传播要求函数返回 %s，实际返回 %s", ty_name(lo, st),
+             ty_name(lo, lo->ret_ty));
+    }
+    {
+        int32_t z = new_vreg(lo);
+        PList ok_pl;
+        uint32_t ret_b, cont_b;
+        memset(&ok_pl, 0, sizeof(ok_pl));
+        emit_move_imm(lo, z, 0);
+        /* tag == 0（Some/Ok）→ 继续；否则提前返回 */
+        emit_cmp_jcc_pending(lo, v, z, GT_CC_E, &ok_pl);
+        ret_b = mkblock(lo);
+        gb(lo, ret_b);
+        emit_exit_handlers(lo);
+        emit_ret_value(lo, v, ret_ty);
+        cont_b = mkblock(lo);
+        plist_patch(lo, &ok_pl, cont_b);
+        gb(lo, cont_b);
+    }
+    *ty = ed->variants[0].nparams ? ed->variants[0].ptypes[0] : ATY_UNKNOWN;
+    return v + 1;
+}
+
 static int32_t lower_expr(Lo *lo, AstExpr *e, uint8_t *out_ty) {
     if (!e) {
         *out_ty = ATY_UNKNOWN;
@@ -2893,6 +3032,19 @@ static int32_t lower_expr(Lo *lo, AstExpr *e, uint8_t *out_ty) {
         return r;
     }
     case AX_IDENT:
+        if (strcmp(e->u.ident.name, "None") == 0 && !lookup_var(lo, e->u.ident.name) &&
+            !find_sig(lo, "None")) {
+            int ei = find_enum_idx(lo, "Option");
+            if (ei >= 0) {
+                int32_t base;
+                uint32_t slots = 1 + lo->enums[ei].max_payload;
+                base = alloc_fields(lo, slots);
+                emit_move_imm(lo, base, 1); /* None 变体 */
+                emit_move_imm(lo, base + 1, 0);
+                *out_ty = (uint8_t)(ATY_ENUM_BASE + ei);
+                return base;
+            }
+        }
         return lower_ident_value(lo, e, out_ty);
     case AX_STR: {
         const char *sym = str_intern(e->u.str, (uint32_t)strlen(e->u.str));
@@ -2926,6 +3078,8 @@ static int32_t lower_expr(Lo *lo, AstExpr *e, uint8_t *out_ty) {
         return lower_slice(lo, e, out_ty);
     case AX_TUPLE:
         return lower_tuple(lo, e, out_ty);
+    case AX_TRYPROP:
+        return lower_tryprop(lo, e, out_ty);
     case AX_LISTLIT:
         return lower_list_lit(lo, e, out_ty);
     case AX_COMPREH:
@@ -3711,6 +3865,97 @@ static void lower_multi(Lo *lo, AstStmt *s) {
     free(vals);
 }
 
+/* try { } expt e { } fily { }：throw 记录跳转点，body 结束（或抛错）后统一进入
+ * handler/fily。块按执行顺序延迟创建，避免破坏 fallthrough 布局。 */
+static void lower_try(Lo *lo, AstStmt *s) {
+    uint32_t body_b, handler_b = 0, fily_b = 0, end_b;
+    uint32_t after_b;
+    int32_t thrown = new_vreg(lo);
+    int level = lo->ntrys;
+    PList body_end, fily_end;
+    memset(&body_end, 0, sizeof(body_end));
+    memset(&fily_end, 0, sizeof(fily_end));
+    body_b = mkblock(lo);
+    emit_jmp(lo, body_b);
+    gb(lo, body_b);
+    if (s->u.tryx.has_expt && level < 32) {
+        memset(&lo->trys[level].throws, 0, sizeof(PList));
+        lo->trys[level].thrown = thrown;
+        lo->ntrys = level + 1;
+    }
+    if (s->u.tryx.has_fily && lo->nfilys < 32) {
+        lo->filys[lo->nfilys].body = s->u.tryx.fily_body;
+        lo->filys[lo->nfilys].n = s->u.tryx.nfily;
+        lo->nfilys++;
+        lower_body(lo, s->u.tryx.body, s->u.tryx.nbody, 1);
+        lo->nfilys--;
+    } else {
+        lower_body(lo, s->u.tryx.body, s->u.tryx.nbody, 1);
+    }
+    lo->ntrys = level;
+    if (!lo->cur_term) emit_jmp_pending(lo, &body_end);
+    if (s->u.tryx.has_expt) {
+        handler_b = mkblock(lo);
+        plist_patch(lo, &lo->trys[level].throws, handler_b);
+        gb(lo, handler_b);
+        push_scope(lo);
+        if (s->u.tryx.bind) declare_var(lo, s->u.tryx.bind, thrown, ATY_STR, 0);
+        if (s->u.tryx.has_fily && lo->nfilys < 32) {
+            lo->filys[lo->nfilys].body = s->u.tryx.fily_body;
+            lo->filys[lo->nfilys].n = s->u.tryx.nfily;
+            lo->nfilys++;
+            lower_body(lo, s->u.tryx.expt_body, s->u.tryx.nexpt, 0);
+            lo->nfilys--;
+        } else {
+            lower_body(lo, s->u.tryx.expt_body, s->u.tryx.nexpt, 0);
+        }
+        pop_scope(lo);
+        if (!lo->cur_term) emit_jmp_pending(lo, &body_end);
+    }
+    if (s->u.tryx.has_fily) {
+        fily_b = mkblock(lo);
+        plist_patch(lo, &body_end, fily_b);
+        gb(lo, fily_b);
+        lower_body(lo, s->u.tryx.fily_body, s->u.tryx.nfily, 1);
+        if (!lo->cur_term) emit_jmp_pending(lo, &fily_end);
+    }
+    end_b = mkblock(lo);
+    if (s->u.tryx.has_fily) {
+        plist_patch(lo, &fily_end, end_b);
+    } else {
+        plist_patch(lo, &body_end, end_b);
+    }
+    after_b = end_b;
+    (void)after_b;
+    gb(lo, end_b);
+}
+
+/* throw：值统一转成 str 后跳到最近的 expt 处理块 */
+static void lower_throw(Lo *lo, AstStmt *s) {
+    uint8_t t = ATY_UNKNOWN;
+    int32_t v = lower_expr(lo, s->u.throwx, &t);
+    if (t != ATY_STR) {
+        if (t == ATY_I64) v = call_rt1(lo, "__gt_int_str", v);
+        else if (t == ATY_F64) {
+            g_used_floats = 1;
+            v = call_rt1(lo, "__gt_f64_str", v);
+        } else if (t == ATY_F32) {
+            g_used_floats = 1;
+            v = call_rt1(lo, "__gt_f32_str", v);
+        } else if (t == ATY_BOOL) {
+            v = call_rt1(lo, "__gt_bool_str", v);
+        } else if (t != ATY_UNKNOWN) {
+            lerr(lo, s->line, s->col, "E203", "throw 的值需要可转换为 str，实际是 %s", ty_name(lo, t));
+        }
+    }
+    if (lo->ntrys == 0) {
+        lerr(lo, s->line, s->col, "E303", "throw 必须位于 try 块内");
+        return;
+    }
+    emit_move(lo, lo->trys[lo->ntrys - 1].thrown, v);
+    emit_jmp_pending(lo, &lo->trys[lo->ntrys - 1].throws);
+}
+
 static void lower_stmt(Lo *lo, AstStmt *s) {
     if (!s || lo->cur_term) return;
     switch ((AstStmtKind)s->kind) {
@@ -3730,6 +3975,12 @@ static void lower_stmt(Lo *lo, AstStmt *s) {
             lo->defers = (AstExpr **)gt_xrealloc(lo->defers, sizeof(AstExpr *) * lo->capdefers);
         }
         lo->defers[lo->ndefers++] = s->u.deferx;
+        break;
+    case AS_TRY:
+        lower_try(lo, s);
+        break;
+    case AS_THROW:
+        lower_throw(lo, s);
         break;
     case AS_ASSIGN:
         lower_assign(lo, s);
@@ -3799,7 +4050,7 @@ static void lower_stmt(Lo *lo, AstStmt *s) {
                 }
             }
         }
-        emit_defers(lo);
+        emit_exit_handlers(lo);
         emit_ret_value(lo, v, lo->has_ret_ann ? lo->ret_ty : ATY_I64);
         break;
     }
@@ -3871,10 +4122,10 @@ static GtFunc *lower_func(Lo *global, AstFunc *af, uint32_t idx) {
                              ty_name(&lo, lo.ret_ty), ty_name(&lo, bt));
                     }
                 }
-                emit_defers(&lo);
+                emit_exit_handlers(&lo);
                 emit_ret_value(&lo, rv, lo.has_ret_ann ? lo.ret_ty : ATY_I64);
             } else {
-                emit_defers(&lo);
+                emit_exit_handlers(&lo);
                 emit_ret(&lo, -1);
             }
         }
@@ -3955,6 +4206,31 @@ static void collect_enum_payloads(Lo *g, const AstProgram *prog) {
         gt_diag(GT_DIAG_ERROR, "%s:1:1: E000: 枚举数量超过类型编码上限", g->srcname);
         g->errors++;
     }
+}
+
+/* 内建枚举：Option { Some(T), None } / Result { Ok(T), Err(E) }
+ * 载荷类型保持 Unknown（任意值放行），值为 2 槽 [tag, payload]。 */
+static void add_builtin_enum(Lo *g, const char *name, const char *v0, uint32_t p0, const char *v1,
+                             uint32_t p1) {
+    EnumDef ed;
+    memset(&ed, 0, sizeof(ed));
+    ed.name = gt_xstrdup(name);
+    ed.nvariants = 2;
+    ed.variants = (VariantDef *)gt_xcalloc(2, sizeof(VariantDef));
+    ed.variants[0].name = gt_xstrdup(v0);
+    ed.variants[0].nparams = p0;
+    ed.variants[0].ptypes = (uint8_t *)gt_xcalloc(p0 ? p0 : 1, 1);
+    ed.variants[1].name = gt_xstrdup(v1);
+    ed.variants[1].nparams = p1;
+    ed.variants[1].ptypes = (uint8_t *)gt_xcalloc(p1 ? p1 : 1, 1);
+    ed.max_payload = p0 > p1 ? p0 : p1;
+    g->enums = (EnumDef *)gt_xrealloc(g->enums, sizeof(EnumDef) * (g->nenums + 1));
+    g->enums[g->nenums++] = ed;
+}
+
+static void install_builtin_enums(Lo *g) {
+    if (find_enum_idx(g, "Option") < 0) add_builtin_enum(g, "Option", "Some", 1, "None", 0);
+    if (find_enum_idx(g, "Result") < 0) add_builtin_enum(g, "Result", "Ok", 1, "Err", 1);
 }
 
 static void collect_structs(Lo *g, const AstProgram *prog) {
@@ -4134,6 +4410,7 @@ GtFunc **gt_front_lower_source(const char *name, const char *src, uint32_t *out_
     g.srcname = name ? name : "<source>";
     collect_structs(&g, prog);
     collect_enums(&g, prog);
+    install_builtin_enums(&g);
     collect_struct_fields(&g, prog);
     collect_enum_payloads(&g, prog);
     collect_sigs(&g, prog);
