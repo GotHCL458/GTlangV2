@@ -208,6 +208,13 @@ jobs:
           test "$(/tmp/mm64)" = "$expect"
           ./build/gtc build tests/gt/modmain.gt --target=i686-linux -o /tmp/mm32
           test "$(/tmp/mm32)" = "$expect"
+      - name: 借用/通道批量/fn_addr（Linux 原生输出断言）
+        run: |
+          expect="$(printf '10\n3\n[1, 2]\n1\ntrue')"
+          ./build/gtc build tests/gt/misc.gt --target=x86_64-linux -o /tmp/ms64
+          test "$(/tmp/ms64)" = "$expect"
+          ./build/gtc build tests/gt/misc.gt --target=i686-linux -o /tmp/ms32
+          test "$(/tmp/ms32)" = "$expect"
       - name: C 互操作（内嵌 TCC 目标文件 + LIR，原生运行）
         run: |
           printf 'int gt_add(int a,int b){return a+b;}\n' > /tmp/gtadd.c
@@ -458,6 +465,14 @@ jobs:
           test "$(./mm64.exe)" = "$expect"
           ./build/gtc.exe build tests/gt/modmain.gt --target=i686-win32 -o mm32.exe
           test "$(./mm32.exe)" = "$expect"
+      - name: 借用/通道批量/fn_addr（PE32+/PE32 原生输出断言）
+        shell: bash
+        run: |
+          expect="$(printf '10\n3\n[1, 2]\n1\ntrue')"
+          ./build/gtc.exe build tests/gt/misc.gt --target=x86_64-win64 -o ms64.exe
+          test "$(./ms64.exe)" = "$expect"
+          ./build/gtc.exe build tests/gt/misc.gt --target=i686-win32 -o ms32.exe
+          test "$(./ms32.exe)" = "$expect"
       - name: C 互操作（内嵌 TCC/COFF + LIR，原生运行）
         shell: bash
         run: |

@@ -316,6 +316,17 @@ if [[ "$modules_out" != "$modules_expect" ]]; then
 fi
 rm -f "./build/modules_demo${EXE}"
 
+echo "[test] frontend misc (借用透传 / 通道批量 / fn_addr)"
+"./build/gtc${EXE}" build tests/gt/misc.gt -o "./build/misc_demo${EXE}"
+misc_out="$("./build/misc_demo${EXE}")"
+misc_expect="$(printf '10\n3\n[1, 2]\n1\ntrue')"
+if [[ "$misc_out" != "$misc_expect" ]]; then
+  echo "[test] FAIL: misc 输出不匹配" >&2
+  printf '%s\n' "$misc_out" >&2
+  exit 1
+fi
+rm -f "./build/misc_demo${EXE}"
+
 echo "[test] embedded tcc assertion"
 if [[ -f vendor/tinycc/libtcc.a ]]; then
   grep -q "TinyCC" <<<"$doctor_out" || { echo "[test] FAIL: embedded tcc expected but not reported" >&2; exit 1; }

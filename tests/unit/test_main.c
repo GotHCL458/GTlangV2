@@ -1096,6 +1096,12 @@ static void test_front_check(void) {
                                 "fn main() -> i64 { put(sha256(\"abc\"))\n put(hex_encode(\"AB\"))\n"
                                 " put(hex_decode(\"4142\"))\n put(hmac_sha256(\"k\", \"m\"))\n"
                                 " return 0 }\n") == 0);
+    CHECK(gt_front_check_source("misc.gt",
+                                "fn f(x: i64) -> i64 { x }\n"
+                                "fn main() -> i64 { a := 3\n b := &a\n put(b)\n"
+                                " ch := chan()\n chan_send_batch(ch, [1, 2])\n"
+                                " put(chan_recv_batch(ch, 1))\n put(fn_addr(f) != 0)\n"
+                                " return 0 }\n") == 0);
 }
 
 static void test_front_build(void) {

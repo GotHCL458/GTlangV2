@@ -1,0 +1,16 @@
+// 借用透传 / 通道批量 / fn_addr
+fn 加倍(x: i64) -> i64 { x * 2 }
+fn 取址(f: i64) -> i64 { f }
+fn main() {
+    a := 5
+    b := &a + &mut a
+    put(b)
+    ch := chan()
+    xs := [1, 2, 3]
+    put(chan_send_batch(ch, xs))
+    ys := chan_recv_batch(ch, 2)
+    put(ys)
+    put(len(chan_recv_batch(ch, 9)))
+    put(取址(fn_addr(加倍)) != 0)
+}
+

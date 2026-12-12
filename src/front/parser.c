@@ -253,8 +253,10 @@ static AstType parse_type(Ps *p, char **out_name) {
         return ATY_OTHER;
     }
     if (at(p, GT_TK_AMP)) {
-        perr_unsupported(p, "借用类型 &T");
-        return ATY_OTHER;
+        /* &T / &mut T：借用按值透传（借用检查尚未落地） */
+        advance(p);
+        if (at(p, GT_TK_MUT)) advance(p);
+        return parse_type(p, out_name);
     }
     if (at(p, GT_TK_LBRACKET)) {
         AstType at = parse_container_type(p, "arr", out_name);
@@ -1417,8 +1419,10 @@ static AstExpr *parse_unary(Ps *p) {
         return e;
     }
     if (t->kind == GT_TK_AMP) {
-        perr_unsupported(p, "借用 &x / &mut x");
-        return NULL;
+        /* 借用 &x / &mut x：当前实现按值透传（编译期借用标记未落地） */
+        advance(p);
+        if (at(p, GT_TK_MUT)) advance(p);
+        return parse_unary(p);
     }
     return parse_postfix(p);
 }

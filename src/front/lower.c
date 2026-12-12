@@ -3281,6 +3281,43 @@ static int32_t lower_call(Lo *lo, AstExpr *e, uint8_t *ty) {
         if (strcmp(nm, "hex_decode") == 0) return call_str_builtin(lo, e, ty, "__gt_hex_decode", 1, 0);
         if (strcmp(nm, "sha256_hexlen") == 0) return call_str_builtin(lo, e, ty, "__gt_sha256_hexlen", 0, 1);
         if (strcmp(nm, "sha512_hexlen") == 0) return call_str_builtin(lo, e, ty, "__gt_sha512_hexlen", 0, 1);
+        if (strcmp(nm, "fn_addr") == 0) {
+            int32_t r;
+            GtOperand ad[2];
+            uint8_t t = ATY_UNKNOWN;
+            if (nargs != 1) return conv_error(lo, e, ty, "fn_addr 需要 1 个实参");
+            if (e->u.call.args[0]->kind == AX_IDENT) {
+                const char *fname = e->u.call.args[0]->u.ident.name;
+                r = new_vreg(lo);
+                ad[0] = gt_op_vreg(r, 8);
+                ad[1] = gt_op_sym(gt_func_intern(lo->f, fname), 8);
+                emit(lo, GT_OP_ADDR, ad, 2);
+                *ty = ATY_I64;
+                return r;
+            }
+            r = lower_expr(lo, e->u.call.args[0], &t);
+            *ty = ATY_I64;
+            return r;
+        }
+        if (strcmp(nm, "chan_send_batch") == 0) {
+            uint8_t ct = ATY_UNKNOWN, lt = ATY_UNKNOWN;
+            int32_t h, l;
+            if (nargs != 2) return conv_error(lo, e, ty, "chan_send_batch 需要 2 个实参");
+            h = lower_expr(lo, e->u.call.args[0], &ct);
+            l = lower_expr(lo, e->u.call.args[1], &lt);
+            *ty = ATY_I64;
+            return call_rt2(lo, "__gt_chan_send_batch", h, l);
+        }
+        if (strcmp(nm, "chan_recv_batch") == 0) {
+            uint8_t ct = ATY_UNKNOWN, nt = ATY_UNKNOWN;
+            uint8_t et = ATY_UNKNOWN;
+            int32_t h, n;
+            if (nargs != 2) return conv_error(lo, e, ty, "chan_recv_batch 需要 2 个实参");
+            h = lower_expr(lo, e->u.call.args[0], &ct);
+            n = lower_expr(lo, e->u.call.args[1], &nt);
+            *ty = ensure_agg_ty(1, &et, 1);
+            return call_rt2(lo, "__gt_chan_recv_batch", h, n);
+        }
         if (strcmp(nm, "seed") == 0) {
             uint8_t t = ATY_UNKNOWN;
             int32_t d;
