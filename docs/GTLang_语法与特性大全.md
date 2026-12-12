@@ -2056,6 +2056,46 @@ C → GTLang（解析 C 签名）：
 | `Ok(v)` | `(T) -> Result[T,E]` | 构造成功 Result |
 | `Err(e)` | `(E) -> Result[T,E]` | 构造失败 Result |
 
+### 14.11 裸机内建（仅 `*-none` 目标）
+
+裸机目标没有 OS，上表中的大部分标准库不可用；以下内建在 `i686-none` / `x86_64-none`
+下直接映射到内嵌 NASM 汇编的运行时桩（`__gt_outb` / `__gt_inb` / `__gt_cli` / `__gt_sti` / `__gt_hlt`），
+在其它目标上调用会得到 E405 诊断。
+
+| 函数 | 签名 | 说明 |
+|---|---|---|
+| `outb(port, value)` | `(int, int) -> void` | 向 I/O 端口写 1 字节（`out dx, al`） |
+| `inb(port)` | `(int) -> int` | 从 I/O 端口读 1 字节（`in al, dx`） |
+| `cli()` | `() -> void` | 关中断 |
+| `sti()` | `() -> void` | 开中断 |
+| `hlt()` | `() -> void` | 停机直到中断 |
+
+`put` / `print` 在裸机目标下写 COM1 串口（115200 8N1），可直接用于调试输出；
+`main` 返回后运行时执行 `cli; hlt` 停机。
+
+```gt
+fn main() -> i64 {
+    put("hello, bare metal")
+    outb(0x80, 0x41)     // POST 端口，无副作用
+    let status = inb(0x3FD)
+    if (status & 0x20) != 0 {
+        put("uart ready")
+    }
+    return 0
+}
+```
+
+编译：
+
+```bash
+gtc build boot.gt --target=i686-none -o boot.elf      # 32 位（Multiboot v1，QEMU/GRUB 可直接启动）
+gtc build boot.gt --target=x86_64-none -o boot64.elf  # 64 位（需已进入 long mode 的 loader）
+qemu-system-i386 -kernel boot.elf -serial stdio -display none
+```
+
+32 位镜像在文件偏移 4KB 处带 Multiboot v1 头（`0x1BADB002`），段基址 `0x100000`，
+入口 `_start` 先设置 16KB 栈再调用 `main`。
+
 ---
 
 ## 15. 标准库完整参考

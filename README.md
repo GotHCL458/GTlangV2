@@ -30,6 +30,7 @@ distribution** (Windows/Linux hosts, 32/64-bit output) assembles inline `asm {}`
 
 ```text
 gtc build <src.gt> -o <out> [--target=<id>]   compile+link to PE32+/PE32 or static ELF64/ELF32
+                                              bare metal: --target=i686-none / x86_64-none
 gtc check <src.gt>                            lexer/parser/type/LIR checks only
 gtc inspect <obj|exe>                         sections/symbols/relocs/imports/phdrs
 gtc link <a.o> ... -o <out> [--entry=<sym>]   link multiple object files
@@ -37,6 +38,36 @@ gtc asm <file.asm> -o <out.bin> [--bits=32|64]  assemble flat machine code via e
 gtc cc [-c] <file.c> [-o <out>]               compile C via embedded TCC
 gtc targets | doctor | help | --version       environment and target info
 ```
+
+## Bare metal (OS development)
+
+`--target=i686-none` / `--target=x86_64-none` emit static ELF images based at `0x100000`:
+
+- **32-bit**: carries a Multiboot v1 header at file offset 4 KB (magic `0x1BADB002`), bootable by GRUB or
+  `qemu-system-i386 -kernel`; `_start` sets a 16 KB stack, calls `main`, then `cli; hlt` on return.
+- **64-bit**: plain ELF64 for a loader that already switched to long mode before jumping to `_start`.
+- **No OS, no libc, no syscalls**: `put`/`print` write straight to COM1 (115200 8N1) for debugging.
+- **Bare-metal builtins**: `outb(port, v)`, `inb(port)`, `cli()`, `sti()`, `hlt()` (only on `*-none`).
+- Memory: 16 KB stack plus a 1 MB static arena (`gt_alloc`), so lists/strings still work.
+
+```gt
+fn main() -> i64 {
+    put("hello, bare metal")
+    outb(0x80, 0x41)          // POST port, no side effects
+    if (inb(0x3FD) & 0x20) != 0 {
+        put("uart ready")
+    }
+    return 0
+}
+```
+
+```bash
+gtc build boot.gt --target=i686-none -o boot.elf
+qemu-system-i386 -kernel boot.elf -serial stdio -display none
+```
+
+CI installs QEMU on the Linux runner, boots the 32-bit image and asserts the serial output;
+the Windows runner verifies both images build and have the expected shape.
 
 ## Current syntax subset
 
