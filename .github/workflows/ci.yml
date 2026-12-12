@@ -89,6 +89,14 @@ jobs:
           ./build/gtc build tests/gt/controlflow.gt --target=i686-linux -o /tmp/cf32
           out="$(/tmp/cf32)"
           test "$out" = "$(printf '0\n1\n2\n0\n10\n0\n1\ndone')"
+      - name: 浮点（Linux 64 位原生输出断言）
+        run: |
+          ./build/gtc build tests/gt/floats.gt --target=x86_64-linux -o /tmp/floats64
+          out="$(/tmp/floats64)"
+          test "$out" = "$(printf '3.14\n2\n0.0015\n-0.5\n1e+20\n100\n1e-05\n3.75\n0.75\n3.375\n1.5\n3\ntrue\ntrue\ntrue\n-1.5\n3\n3\nfalse\ntrue\n3.75\n12.5664\n4\n点 { x: 1.5, y: 2.5 }\n数值::V(2.5)\n2.5\n2.5\n2\n2.75\n1.5\nmatched\n3.14159\ninf\nnan')"
+          ./build/gtc build tests/gt/floats.gt --target=i686-linux -o /tmp/floats32
+          out="$(/tmp/floats32)"
+          test "$out" = "$(printf '3.14\n2\n0.0015\n-0.5\n1e+20\n100\n1e-05\n3.75\n0.75\n3.375\n1.5\n3\ntrue\ntrue\ntrue\n-1.5\n3\n3\nfalse\ntrue\n3.75\n12.5664\n4\n点 { x: 1.5, y: 2.5 }\n数值::V(2.5)\n2.5\n2.5\n2\n2.75\n1.5\nmatched\n3.14159\ninf\nnan')"
       - name: C 互操作（内嵌 TCC 目标文件 + LIR，原生运行）
         run: |
           printf 'int gt_add(int a,int b){return a+b;}\n' > /tmp/gtadd.c
@@ -204,6 +212,15 @@ jobs:
           ./build/gtc.exe build tests/gt/controlflow.gt --target=i686-win32 -o cf32.exe
           out="$(./cf32.exe)"
           test "$out" = "$(printf '0\n1\n2\n0\n10\n0\n1\ndone')"
+      - name: 浮点（PE32+ 原生输出断言，32 位目标明确拒绝）
+        shell: bash
+        run: |
+          ./build/gtc.exe build tests/gt/floats.gt --target=x86_64-win64 -o floats64.exe
+          out="$(./floats64.exe)"
+          test "$out" = "$(printf '3.14\n2\n0.0015\n-0.5\n1e+20\n100\n1e-05\n3.75\n0.75\n3.375\n1.5\n3\ntrue\ntrue\ntrue\n-1.5\n3\n3\nfalse\ntrue\n3.75\n12.5664\n4\n点 { x: 1.5, y: 2.5 }\n数值::V(2.5)\n2.5\n2.5\n2\n2.75\n1.5\nmatched\n3.14159\ninf\nnan')"
+          ./build/gtc.exe build tests/gt/floats.gt --target=i686-win32 -o floats32.exe
+          out="$(./floats32.exe)"
+          test "$out" = "$(printf '3.14\n2\n0.0015\n-0.5\n1e+20\n100\n1e-05\n3.75\n0.75\n3.375\n1.5\n3\ntrue\ntrue\ntrue\n-1.5\n3\n3\nfalse\ntrue\n3.75\n12.5664\n4\n点 { x: 1.5, y: 2.5 }\n数值::V(2.5)\n2.5\n2.5\n2\n2.75\n1.5\nmatched\n3.14159\ninf\nnan')"
       - name: C 互操作（内嵌 TCC/COFF + LIR，原生运行）
         shell: bash
         run: |

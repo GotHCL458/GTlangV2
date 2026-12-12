@@ -101,6 +101,29 @@ void gt_x64_shift_cl(GtBuf *b, GtX64Mode m, GtShiftOp op, int reg);
 void gt_x64_setcc(GtBuf *b, GtCond cond, int reg);
 void gt_x64_cmovcc(GtBuf *b, GtX64Mode m, GtCond cond, int dst, int src);
 
+/* SSE2：浮点表示与运算（xmm 编号 0-7；GPR 可扩展） */
+void gt_x64_movq_xmm_r(GtBuf *b, int xmm, int reg);
+void gt_x64_movq_r_xmm(GtBuf *b, int xmm, int reg);
+void gt_x64_movd_xmm_r(GtBuf *b, int xmm, int reg);
+void gt_x64_movd_r_xmm(GtBuf *b, int xmm, int reg);
+void gt_x64_sse_binop(GtBuf *b, uint8_t prefix, uint8_t opcode, int dst, int src);
+void gt_x64_addsd(GtBuf *b, int dst, int src);
+void gt_x64_subsd(GtBuf *b, int dst, int src);
+void gt_x64_mulsd(GtBuf *b, int dst, int src);
+void gt_x64_divsd(GtBuf *b, int dst, int src);
+void gt_x64_addss(GtBuf *b, int dst, int src);
+void gt_x64_subss(GtBuf *b, int dst, int src);
+void gt_x64_mulss(GtBuf *b, int dst, int src);
+void gt_x64_divss(GtBuf *b, int dst, int src);
+void gt_x64_ucomisd(GtBuf *b, int a, int c);
+void gt_x64_ucomiss(GtBuf *b, int a, int c);
+void gt_x64_cvtsi2sd(GtBuf *b, GtX64Mode m, int xmm, int reg);
+void gt_x64_cvtsi2ss(GtBuf *b, GtX64Mode m, int xmm, int reg);
+void gt_x64_cvttsd2si(GtBuf *b, GtX64Mode m, int reg, int xmm);
+void gt_x64_cvttss2si(GtBuf *b, GtX64Mode m, int reg, int xmm);
+void gt_x64_cvtsd2ss(GtBuf *b, int dst, int src);
+void gt_x64_cvtss2sd(GtBuf *b, int dst, int src);
+
 /* 反汇编：仅覆盖编码器支持的形态；返回消耗字节数，0 表示无法识别 */
 size_t gt_x64_disasm(const uint8_t *code, size_t len, GtX64Mode mode, char *out, size_t cap);
 

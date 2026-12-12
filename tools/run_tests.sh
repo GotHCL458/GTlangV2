@@ -72,6 +72,17 @@ if [[ "$cf_out" != "$cf_expect" ]]; then
 fi
 rm -f "./build/cf_demo${EXE}"
 
+echo "[test] frontend floats (f64 arithmetic / conversions / put)"
+"./build/gtc${EXE}" build tests/gt/floats.gt -o "./build/floats_demo${EXE}"
+floats_out="$("./build/floats_demo${EXE}")"
+floats_expect="$(printf '3.14\n2\n0.0015\n-0.5\n1e+20\n100\n1e-05\n3.75\n0.75\n3.375\n1.5\n3\ntrue\ntrue\ntrue\n-1.5\n3\n3\nfalse\ntrue\n3.75\n12.5664\n4\n点 { x: 1.5, y: 2.5 }\n数值::V(2.5)\n2.5\n2.5\n2\n2.75\n1.5\nmatched\n3.14159\ninf\nnan')"
+if [[ "$floats_out" != "$floats_expect" ]]; then
+  echo "[test] FAIL: floats 输出不匹配" >&2
+  printf '%s\n' "$floats_out" >&2
+  exit 1
+fi
+rm -f "./build/floats_demo${EXE}"
+
 echo "[test] embedded tcc assertion"
 if [[ -f vendor/tinycc/libtcc.a ]]; then
   grep -q "TinyCC" <<<"$doctor_out" || { echo "[test] FAIL: embedded tcc expected but not reported" >&2; exit 1; }

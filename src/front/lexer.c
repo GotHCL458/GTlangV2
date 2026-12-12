@@ -220,6 +220,7 @@ static char *lex_string(Lx *lx, char quote) {
 
 static void lex_number(Lx *lx) {
     uint32_t line = lx->line, col = lx->col;
+    size_t start = lx->pos;
     const char *s = lx->src;
     int base = 10;
     int64_t v = 0;
@@ -291,7 +292,20 @@ static void lex_number(Lx *lx) {
     }
     if (digits == 0) lx_error(lx, line, col, "非法的数字字面量");
     if (overflow) lx_error(lx, line, col, "整数字面量溢出 i64 范围");
-    push_tok(lx, is_float ? GT_TK_FLOAT : GT_TK_INT, line, col, NULL, is_float ? 0 : v);
+    if (is_float) {
+        size_t n = lx->pos - start;
+        char *buf = (char *)gt_xmalloc(n + 1);
+        size_t i, k = 0;
+        for (i = 0; i < n; i++) {
+            if (s[start + i] != '_') buf[k++] = s[start + i];
+        }
+        buf[k] = '\0';
+        push_tok(lx, GT_TK_FLOAT, line, col, NULL, 0);
+        lx->toks[lx->n - 1].fval = strtod(buf, NULL);
+        free(buf);
+        return;
+    }
+    push_tok(lx, GT_TK_INT, line, col, NULL, v);
 }
 
 static void lex_ident(Lx *lx) {

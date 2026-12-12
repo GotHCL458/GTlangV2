@@ -39,5 +39,10 @@ void gt_rt_add_start(GtObject *obj, const GtAbi *abi, const char *entry);
 
 /* 输出运行时：__gt_write / __gt_puts / __gt_puti（随目标 ABI 生成） */
 void gt_rt_add_puts(GtObject *obj, const GtAbi *abi);
+/* 仅生成 __gt_write（纯 C 后端由 C 运行时提供 puts/puti/putf） */
+void gt_rt_add_write(GtObject *obj, const GtAbi *abi);
+
+/* 浮点运行时（仅 64 位目标）：算术/比较/转换/put 格式化 */
+void gt_rt_add_floats(GtObject *obj, const GtAbi *abi);
 
 #endif /* GT_CODEGEN_H */

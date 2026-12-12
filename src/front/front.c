@@ -1,11 +1,13 @@
 #include "gt_front.h"
 
 #include "gt_abi.h"
+#include "gt_cgen.h"
 #include "gt_codegen.h"
 #include "gt_diag.h"
 #include "gt_ir.h"
 #include "gt_obj.h"
 #include "gt_platform.h"
+#include "gt_tcc.h"
 
 static void free_funcs(GtFunc **funcs, uint32_t n) {
     uint32_t i;
@@ -89,6 +91,67 @@ int gt_front_build_source(const char *name, const char *src, const char *target_
     win = (abi->kind == GT_ABI_WIN64 || abi->kind == GT_ABI_WIN32);
     is_linux = !win;
     bits32 = (abi->bits == 32);
+
+    /* 纯 C 后端：LIR → C → 内嵌 TCC（四目标各一份）→ 自带链接器 */
+    if (gt_tcc_backend_available()) {
+        const char *tid = target_id ? target_id : gt_platform()->host_target;
+        if (strcmp(tid, "x86_64-win64") == 0 || strcmp(tid, "i686-win32") == 0 ||
+            strcmp(tid, "x86_64-linux") == 0 || strcmp(tid, "i686-linux") == 0) {
+            char *csrc = gt_cgen_source((const GtFunc *const *)funcs, n, (uint8_t)abi->bits);
+            char *objpath;
+            if (getenv("GT_DUMP_C")) {
+                FILE *df = fopen("build/generated.c", "wb");
+                if (df) {
+                    fwrite(csrc, 1, strlen(csrc), df);
+                    fclose(df);
+                }
+            }
+            objpath = gt_tcc_compile_obj(csrc, tid, err, errcap);
+            GtObject *rt;
+            gt_cgen_free(csrc);
+            if (!objpath) {
+                free_funcs(funcs, n);
+                return -1;
+            }
+            obj = gt_obj_read(objpath, err, errcap);
+            if (!getenv("GT_KEEP_TMP")) remove(objpath);
+            free(objpath);
+            free_funcs(funcs, n);
+            if (!obj) return -1;
+            rt = gt_obj_new();
+            if (!rt) {
+                gt_obj_free(obj);
+                return -1;
+            }
+            gt_obj_add_section(rt, ".text", GT_SEC_TEXT, 16);
+            gt_rt_add_exit(rt, abi);
+            gt_rt_add_write(rt, abi);
+            if (win) gt_rt_add_start(rt, abi, "main");
+            if (gt_obj_merge(obj, rt, err, errcap) != 0) {
+                gt_obj_free(rt);
+                gt_obj_free(obj);
+                return -1;
+            }
+            gt_obj_free(rt);
+            entry = win ? "__gt_start" : "main";
+            if (bits32) {
+                rc = is_linux ? gt_elf_link32(obj, out_path, entry, err, errcap)
+                              : gt_pe_link32(obj, out_path, entry, err, errcap);
+            } else {
+                rc = is_linux ? gt_elf_link(obj, out_path, entry, err, errcap)
+                              : gt_pe_link(obj, out_path, entry, err, errcap);
+            }
+            gt_obj_free(obj);
+            return rc;
+        }
+    }
+
+    if (bits32 && gt_front_used_floats()) {
+        gt_diag(GT_DIAG_ERROR, "%s:1:1: E004: 32 位目标暂不支持浮点（旧后端限制）", name ? name : "<source>");
+        free_funcs(funcs, n);
+        if (err && errcap) snprintf(err, errcap, "32 位目标暂不支持浮点\n");
+        return -1;
+    }
     for (i = 0; i < n; i++) funcs[i]->bits = (uint8_t)abi->bits;
     if (getenv("GT_DUMP_LIR")) {
         for (i = 0; i < n; i++) gt_ir_dump(funcs[i], stderr);
@@ -100,6 +163,7 @@ int gt_front_build_source(const char *name, const char *src, const char *target_
 
     gt_rt_add_exit(obj, abi);
     gt_rt_add_puts(obj, abi);
+    if (!bits32 && gt_front_used_floats()) gt_rt_add_floats(obj, abi);
     add_string_literals(obj);
     if (win) {
         gt_rt_add_start(obj, abi, "main");

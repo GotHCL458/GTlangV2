@@ -1,0 +1,71 @@
+// 浮点类型：字面量、运算、比较、转换、struct/enum 字段与 put 格式化。
+struct 点 {
+    x: f64,
+    y: f64
+}
+
+enum 数值 {
+    V(f64)
+    W
+}
+
+fn 面积(r: f64) -> f64 {
+    3.14159 * r * r
+}
+
+fn main() -> i64 {
+    put(3.14)
+    put(2.0)
+    put(0.0015)
+    put(-0.5)
+    put(1e20)
+    put(100)
+    put(1e-5)
+
+    a := 1.5
+    b := 2.25
+    put(a + b)
+    put(b - a)
+    put(a * b)
+    put(b / a)
+    put(7.5 // 2.0)
+    put(a < b)
+    put(a == 1.5)
+    put(a != b)
+    put(-a)
+
+    put(int(3.9))
+    put(f64(3))
+    put(bool(0.0))
+    put(bool(a))
+    put(f32(1.5) + f32(2.25))
+
+    put(面积(2.0))
+
+    p := 点 { x: 1.5, y: 2.5 }
+    put(p.x + p.y)
+    put(p)
+
+    e := 数值::V(2.5)
+    put(e)
+    match e {
+        数值::V(x) => { put(x) }
+        数值::W => { put(0) }
+    }
+
+    put(1 + 1.5)
+    let xi: f64 = 2
+    put(xi)
+    p.x += 1.25
+    put(p.x)
+    put(f32(1.5))
+    put(match 1.5 {
+        1.5 => { "matched" }
+        _ => { "other" }
+    })
+    const PI: f64 = 3.14159
+    put(PI)
+    put(1.0 / 0.0)
+    put(0.0 / 0.0)
+    return 0
+}

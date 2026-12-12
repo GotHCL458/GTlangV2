@@ -30,4 +30,7 @@ typedef struct GtStrLit {
 uint32_t gt_front_string_count(void);
 const GtStrLit *gt_front_string_at(uint32_t i);
 
+/* 本次 lower 是否使用了浮点类型（32 位目标暂不支持，build 阶段报错） */
+bool gt_front_used_floats(void);
+
 #endif /* GT_FRONT_H */

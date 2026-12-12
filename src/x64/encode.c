@@ -339,6 +339,114 @@ void gt_x64_shift_cl(GtBuf *b, GtX64Mode m, GtShiftOp op, int reg) {
     gt_buf_u8(b, modrm_reg(shift_digit(op), reg));
 }
 
+/* ---------------- SSE2 ---------------- */
+
+static void sse_rex(GtBuf *b, GtX64Mode m, bool w, bool r, bool bb) {
+    if (m != GT_X64_MODE_64) return;
+    if (r || bb || w) {
+        gt_buf_u8(b, (uint8_t)(0x40 | (w ? 8 : 0) | (r ? 4 : 0) | (bb ? 1 : 0)));
+    }
+}
+
+void gt_x64_movq_xmm_r(GtBuf *b, int xmm, int reg) {
+    gt_buf_u8(b, 0x66);
+    sse_rex(b, GT_X64_MODE_64, true, xmm >= 8, reg >= 8);
+    gt_buf_u8(b, 0x0F);
+    gt_buf_u8(b, 0x6E);
+    gt_buf_u8(b, modrm_reg(xmm, reg));
+}
+
+void gt_x64_movq_r_xmm(GtBuf *b, int xmm, int reg) {
+    gt_buf_u8(b, 0x66);
+    sse_rex(b, GT_X64_MODE_64, true, xmm >= 8, reg >= 8);
+    gt_buf_u8(b, 0x0F);
+    gt_buf_u8(b, 0x7E);
+    gt_buf_u8(b, modrm_reg(xmm, reg));
+}
+
+void gt_x64_movd_xmm_r(GtBuf *b, int xmm, int reg) {
+    gt_buf_u8(b, 0x66);
+    sse_rex(b, GT_X64_MODE_64, false, xmm >= 8, reg >= 8);
+    gt_buf_u8(b, 0x0F);
+    gt_buf_u8(b, 0x6E);
+    gt_buf_u8(b, modrm_reg(xmm, reg));
+}
+
+void gt_x64_movd_r_xmm(GtBuf *b, int xmm, int reg) {
+    gt_buf_u8(b, 0x66);
+    sse_rex(b, GT_X64_MODE_64, false, xmm >= 8, reg >= 8);
+    gt_buf_u8(b, 0x0F);
+    gt_buf_u8(b, 0x7E);
+    gt_buf_u8(b, modrm_reg(xmm, reg));
+}
+
+void gt_x64_sse_binop(GtBuf *b, uint8_t prefix, uint8_t opcode, int dst, int src) {
+    gt_buf_u8(b, prefix);
+    sse_rex(b, GT_X64_MODE_64, false, dst >= 8, src >= 8);
+    gt_buf_u8(b, 0x0F);
+    gt_buf_u8(b, opcode);
+    gt_buf_u8(b, modrm_reg(dst, src));
+}
+
+void gt_x64_addsd(GtBuf *b, int dst, int src) { gt_x64_sse_binop(b, 0xF2, 0x58, dst, src); }
+void gt_x64_subsd(GtBuf *b, int dst, int src) { gt_x64_sse_binop(b, 0xF2, 0x5C, dst, src); }
+void gt_x64_mulsd(GtBuf *b, int dst, int src) { gt_x64_sse_binop(b, 0xF2, 0x59, dst, src); }
+void gt_x64_divsd(GtBuf *b, int dst, int src) { gt_x64_sse_binop(b, 0xF2, 0x5E, dst, src); }
+void gt_x64_addss(GtBuf *b, int dst, int src) { gt_x64_sse_binop(b, 0xF3, 0x58, dst, src); }
+void gt_x64_subss(GtBuf *b, int dst, int src) { gt_x64_sse_binop(b, 0xF3, 0x5C, dst, src); }
+void gt_x64_mulss(GtBuf *b, int dst, int src) { gt_x64_sse_binop(b, 0xF3, 0x59, dst, src); }
+void gt_x64_divss(GtBuf *b, int dst, int src) { gt_x64_sse_binop(b, 0xF3, 0x5E, dst, src); }
+
+void gt_x64_ucomisd(GtBuf *b, int a, int c) {
+    gt_buf_u8(b, 0x66);
+    sse_rex(b, GT_X64_MODE_64, false, a >= 8, c >= 8);
+    gt_buf_u8(b, 0x0F);
+    gt_buf_u8(b, 0x2E);
+    gt_buf_u8(b, modrm_reg(a, c));
+}
+
+void gt_x64_ucomiss(GtBuf *b, int a, int c) {
+    sse_rex(b, GT_X64_MODE_64, false, a >= 8, c >= 8);
+    gt_buf_u8(b, 0x0F);
+    gt_buf_u8(b, 0x2E);
+    gt_buf_u8(b, modrm_reg(a, c));
+}
+
+void gt_x64_cvtsi2sd(GtBuf *b, GtX64Mode m, int xmm, int reg) {
+    gt_buf_u8(b, 0xF2);
+    sse_rex(b, m, m == GT_X64_MODE_64, xmm >= 8, reg >= 8);
+    gt_buf_u8(b, 0x0F);
+    gt_buf_u8(b, 0x2A);
+    gt_buf_u8(b, modrm_reg(xmm, reg));
+}
+
+void gt_x64_cvtsi2ss(GtBuf *b, GtX64Mode m, int xmm, int reg) {
+    gt_buf_u8(b, 0xF3);
+    sse_rex(b, m, m == GT_X64_MODE_64, xmm >= 8, reg >= 8);
+    gt_buf_u8(b, 0x0F);
+    gt_buf_u8(b, 0x2A);
+    gt_buf_u8(b, modrm_reg(xmm, reg));
+}
+
+void gt_x64_cvttsd2si(GtBuf *b, GtX64Mode m, int reg, int xmm) {
+    gt_buf_u8(b, 0xF2);
+    sse_rex(b, m, m == GT_X64_MODE_64, reg >= 8, xmm >= 8);
+    gt_buf_u8(b, 0x0F);
+    gt_buf_u8(b, 0x2C);
+    gt_buf_u8(b, modrm_reg(reg, xmm));
+}
+
+void gt_x64_cvttss2si(GtBuf *b, GtX64Mode m, int reg, int xmm) {
+    gt_buf_u8(b, 0xF3);
+    sse_rex(b, m, m == GT_X64_MODE_64, reg >= 8, xmm >= 8);
+    gt_buf_u8(b, 0x0F);
+    gt_buf_u8(b, 0x2C);
+    gt_buf_u8(b, modrm_reg(reg, xmm));
+}
+
+void gt_x64_cvtsd2ss(GtBuf *b, int dst, int src) { gt_x64_sse_binop(b, 0xF2, 0x5A, dst, src); }
+void gt_x64_cvtss2sd(GtBuf *b, int dst, int src) { gt_x64_sse_binop(b, 0xF3, 0x5A, dst, src); }
+
 void gt_x64_setcc(GtBuf *b, GtCond cond, int reg) {
     emit_rex(b, GT_X64_MODE_64, false, false, false, reg >= 8);
     gt_buf_u8(b, 0x0F);

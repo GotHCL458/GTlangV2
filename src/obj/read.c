@@ -338,6 +338,7 @@ static GtObject *read_elf(const uint8_t *buf, long len, char *err, size_t errcap
                         return NULL;
                     }
                 }
+                if (kind == GT_RELOC_REL32 && type == 4) addend += 4; /* RELA 的 -4 已含在 PC32 公式里 */
                 gt_obj_add_reloc(o, sec_map[target], (uint32_t)r_off, kind, nm, (int32_t)addend);
             }
         }
@@ -409,10 +410,31 @@ int gt_obj_merge(GtObject *dst, const GtObject *src, char *err, size_t errcap) {
     }
     for (i = 0; i < src->nsyms; i++) {
         const GtSymbol *s = &src->syms[i];
-        if (s->kind == GT_SYM_IMPORT || s->section >= src->nsections) {
+        if (s->kind == GT_SYM_IMPORT) {
+            if (!gt_obj_find_symbol(dst, s->name)) {
+                gt_obj_add_symbol(dst, s->name, GT_SYM_IMPORT, 0, 0, s->dll);
+            }
+        } else if (s->section >= src->nsections) {
             gt_obj_add_symbol(dst, s->name, GT_SYM_GLOBAL, 0xFFFFFFFFu, s->offset, s->dll);
         } else {
-            gt_obj_add_symbol(dst, s->name, s->kind, map[s->section], s->offset + base[s->section], s->dll);
+            /* 若 dst 里已有同名未定义符号，直接改为定义，避免链接时取到未定义项 */
+            uint32_t k;
+            int replaced = 0;
+            for (k = 0; k < dst->nsyms; k++) {
+                GtSymbol *d = &dst->syms[k];
+                if (strcmp(d->name, s->name) == 0 && d->section >= dst->nsections) {
+                    d->kind = s->kind;
+                    d->section = map[s->section];
+                    d->offset = s->offset + base[s->section];
+                    if (s->dll[0]) snprintf(d->dll, sizeof(d->dll), "%s", s->dll);
+                    replaced = 1;
+                    break;
+                }
+            }
+            if (!replaced) {
+                gt_obj_add_symbol(dst, s->name, s->kind, map[s->section], s->offset + base[s->section],
+                                  s->dll);
+            }
         }
     }
     for (i = 0; i < src->nrelocs; i++) {

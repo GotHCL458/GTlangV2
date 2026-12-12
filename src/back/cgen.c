@@ -1,0 +1,567 @@
+#include "gt_cgen.h"
+
+#include "gt_front.h"
+#include "gt_ir.h"
+#include "gt_x64.h"
+
+#include <stdarg.h>
+
+/* LIR → 可移植 C 源码（含 C 运行时）。所有虚拟寄存器都映射为 u64 数组元素；
+ * 控制流用 goto/label；调用保留符号名（用户函数改名为 gtf_<idx>）。 */
+
+typedef struct Cg {
+    GtBuf *b;
+    const GtFunc *const *funcs;
+    uint32_t nfuncs;
+    uint8_t bits;
+    char **externs;
+    uint32_t nexterns;
+} Cg;
+
+static void o(Cg *c, const char *s) { gt_buf_add(c->b, s, strlen(s)); }
+
+static void of(Cg *c, const char *fmt, ...) {
+    char t[1024];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(t, sizeof(t), fmt, ap);
+    va_end(ap);
+    o(c, t);
+}
+
+/* ---------------- C 运行时 ---------------- */
+
+static const char *k_runtime =
+    "typedef unsigned long long u64;\n"
+    "typedef long long i64;\n"
+    "typedef unsigned int u32;\n"
+    "typedef union { double d; u64 u; } gt_f64;\n"
+    "typedef union { float f; u32 u; } gt_f32;\n"
+    "extern void __gt_write(gt_word, gt_word);\n"
+    "static u64 gt_pv(const void *p) { return (u64)p; }\n"
+    "static void gt_wb(const char *s, u64 n) { __gt_write((gt_word)gt_pv(s), (gt_word)n); }\n"
+    "static void gt_ws(const char *s) { u64 n = 0; while (s[n]) n++; gt_wb(s, n); }\n"
+    "static u64 __gt_puts(u64 p) { gt_ws((const char *)p); return 0; }\n"
+    "static u64 __gt_udiv(u64 a, u64 b) {\n"
+    "    u64 q = 0, r = 0; int i;\n"
+    "    if (!b) return 0;\n"
+    "    for (i = 63; i >= 0; i--) {\n"
+    "        r = (r << 1) | ((a >> i) & 1ULL);\n"
+    "        if (r >= b) { r -= b; q |= (1ULL << i); }\n"
+    "    }\n"
+    "    return q;\n"
+    "}\n"
+    "static u64 __gt_umod(u64 a, u64 b) {\n"
+    "    u64 r = 0; int i;\n"
+    "    if (!b) return 0;\n"
+    "    for (i = 63; i >= 0; i--) {\n"
+    "        r = (r << 1) | ((a >> i) & 1ULL);\n"
+    "        if (r >= b) r -= b;\n"
+    "    }\n"
+    "    return r;\n"
+    "}\n"
+    "static u64 __lshrdi3(u64 a, int n) {\n"
+    "    u64 r = a; if (n <= 0) return r; if (n >= 64) return 0;\n"
+    "    while (n-- > 0) r >>= 1;\n"
+    "    return r;\n"
+    "}\n"
+    "static u64 __ashldi3(u64 a, int n) {\n"
+    "    u64 r = a; if (n <= 0) return r; if (n >= 64) return 0;\n"
+    "    while (n-- > 0) r <<= 1;\n"
+    "    return r;\n"
+    "}\n"
+    "static i64 __ashrdi3(i64 a, int n) {\n"
+    "    i64 r = a; if (n <= 0) return r; if (n >= 64) return a < 0 ? -1 : 0;\n"
+    "    while (n-- > 0) r >>= 1;\n"
+    "    return r;\n"
+    "}\n"
+    "static u64 __fixunsdfdi(double d) {\n"
+    "    u64 v = 0; int i; double p = 9223372036854775808.0;\n"
+    "    if (d <= 0.0) return 0;\n"
+    "    for (i = 63; i >= 0; i--) {\n"
+    "        if (d >= p) { d -= p; v |= (1ULL << i); }\n"
+    "        p *= 0.5;\n"
+    "    }\n"
+    "    return v;\n"
+    "}\n"
+    "static i64 __fixdfdi(double d) {\n"
+    "    int neg = d < 0.0; u64 u;\n"
+    "    if (neg) d = -d;\n"
+    "    u = __fixunsdfdi(d);\n"
+    "    if (neg) return u >= 9223372036854775808ULL ? (-9223372036854775807LL - 1) : -(i64)u;\n"
+    "    return u >= 9223372036854775808ULL ? 9223372036854775807LL : (i64)u;\n"
+    "}\n"
+    "static double __floatundidf(u64 u) {\n"
+    "    double r = 0.0; int i;\n"
+    "    for (i = 63; i >= 0; i--) { r *= 2.0; if ((u >> i) & 1ULL) r += 1.0; }\n"
+    "    return r;\n"
+    "}\n"
+    "static double __floatdidf(i64 v) {\n"
+    "    u64 u; int neg = v < 0;\n"
+    "    u = neg ? (u64)(-(v + 1)) + 1 : (u64)v;\n"
+    "    return neg ? -__floatundidf(u) : __floatundidf(u);\n"
+    "}\n"
+    "static i64 __fixsfdi(float f) { return __fixdfdi((double)f); }\n"
+    "static u64 __fixunssfdi(float f) { return __fixunsdfdi((double)f); }\n"
+    "static float __floatdisf(i64 v) { return (float)__floatdidf(v); }\n"
+    "static float __floatundisf(u64 v) { return (float)__floatundidf(v); }\n"
+    "static int __fixdfsi(double d) { return (int)d; }\n"
+    "static unsigned int __fixunsdfsi(double d) { return (unsigned int)d; }\n"
+    "static int __fixsfsi(float f) { return (int)f; }\n"
+    "static unsigned int __fixunssfsi(float f) { return (unsigned int)f; }\n"
+    "static double __floatsidf(int i) { return (double)i; }\n"
+    "static float __floatsisf(int i) { return (float)i; }\n"
+    "static double __floatunsidf(unsigned int u) { return (double)u; }\n"
+    "static float __floatunsisf(unsigned int u) { return (float)u; }\n"
+    "static u64 __udivdi3(u64 a, u64 b) { return __gt_udiv(a, b); }\n"
+    "static u64 __umoddi3(u64 a, u64 b) { return __gt_umod(a, b); }\n"
+    "static i64 __divdi3(i64 a, i64 b) {\n"
+    "    int neg = ((a < 0) != (b < 0)); u64 ua, ub, q;\n"
+    "    ua = a < 0 ? (u64)(-(a + 1)) + 1 : (u64)a;\n"
+    "    ub = b < 0 ? (u64)(-(b + 1)) + 1 : (u64)b;\n"
+    "    q = __gt_udiv(ua, ub);\n"
+    "    return neg ? -(i64)q : (i64)q;\n"
+    "}\n"
+    "static i64 __moddi3(i64 a, i64 b) {\n"
+    "    int neg = (a < 0); u64 ua, ub, r;\n"
+    "    ua = a < 0 ? (u64)(-(a + 1)) + 1 : (u64)a;\n"
+    "    ub = b < 0 ? (u64)(-(b + 1)) + 1 : (u64)b;\n"
+    "    r = __gt_umod(ua, ub);\n"
+    "    return neg ? -(i64)r : (i64)r;\n"
+    "}\n"
+    "static u64 __gt_puti(u64 v) {\n"
+    "    char b[32]; int n = 0; i64 x = (i64)v; u64 u; int neg = 0;\n"
+    "    if (x < 0) { neg = 1; u = (u64)(-(x + 1)) + 1; } else u = (u64)x;\n"
+    "    do { b[n++] = (char)('0' + (int)(u % 10)); u /= 10; } while (u);\n"
+    "    if (neg) b[n++] = '-';\n"
+    "    while (n > 0) { n--; gt_wb(&b[n], 1); }\n"
+    "    return 0;\n"
+    "}\n"
+    "static u64 gt_ld(u64 a, u64 sz) {\n"
+    "    if (sz == 1) return *(unsigned char *)(u64)a;\n"
+    "    if (sz == 2) return *(unsigned short *)(u64)a;\n"
+    "    if (sz == 4) return *(unsigned int *)(u64)a;\n"
+    "    return *(u64 *)(u64)a;\n"
+    "}\n"
+    "static void gt_st(u64 a, u64 v, u64 sz) {\n"
+    "    if (sz == 1) *(unsigned char *)(u64)a = (unsigned char)v;\n"
+    "    else if (sz == 2) *(unsigned short *)(u64)a = (unsigned short)v;\n"
+    "    else if (sz == 4) *(unsigned int *)(u64)a = (unsigned int)v;\n"
+    "    else *(u64 *)(u64)a = v;\n"
+    "}\n"
+    "static void gt_trap(void) { *(volatile int *)(u64)0 = 0; }\n"
+    "static u64 __gt_f64_add(u64 a, u64 b) { gt_f64 x, y; x.u = a; y.u = b; x.d += y.d; return x.u; }\n"
+    "static u64 __gt_f64_sub(u64 a, u64 b) { gt_f64 x, y; x.u = a; y.u = b; x.d -= y.d; return x.u; }\n"
+    "static u64 __gt_f64_mul(u64 a, u64 b) { gt_f64 x, y; x.u = a; y.u = b; x.d *= y.d; return x.u; }\n"
+    "static u64 __gt_f64_div(u64 a, u64 b) { gt_f64 x, y; x.u = a; y.u = b; x.d /= y.d; return x.u; }\n"
+    "static u64 __gt_f64_floordiv(u64 a, u64 b) {\n"
+    "    gt_f64 x, y, z; i64 t; x.u = a; y.u = b; x.d /= y.d; t = (i64)x.d;\n"
+    "    if ((double)t > x.d) t--;\n"
+    "    z.d = (double)t; return z.u;\n"
+    "}\n"
+    "static u64 __gt_f64_eq(u64 a, u64 b) { gt_f64 x, y; x.u = a; y.u = b; return x.d == y.d; }\n"
+    "static u64 __gt_f64_ne(u64 a, u64 b) { gt_f64 x, y; x.u = a; y.u = b; return x.d != y.d; }\n"
+    "static u64 __gt_f64_lt(u64 a, u64 b) { gt_f64 x, y; x.u = a; y.u = b; return x.d < y.d; }\n"
+    "static u64 __gt_f64_le(u64 a, u64 b) { gt_f64 x, y; x.u = a; y.u = b; return x.d <= y.d; }\n"
+    "static u64 __gt_f64_gt(u64 a, u64 b) { gt_f64 x, y; x.u = a; y.u = b; return x.d > y.d; }\n"
+    "static u64 __gt_f64_ge(u64 a, u64 b) { gt_f64 x, y; x.u = a; y.u = b; return x.d >= y.d; }\n"
+    "static u64 __gt_f32_add(u64 a, u64 b) { gt_f32 x, y; x.u = (u32)a; y.u = (u32)b; x.f += y.f; return (u64)x.u; }\n"
+    "static u64 __gt_f32_sub(u64 a, u64 b) { gt_f32 x, y; x.u = (u32)a; y.u = (u32)b; x.f -= y.f; return (u64)x.u; }\n"
+    "static u64 __gt_f32_mul(u64 a, u64 b) { gt_f32 x, y; x.u = (u32)a; y.u = (u32)b; x.f *= y.f; return (u64)x.u; }\n"
+    "static u64 __gt_f32_div(u64 a, u64 b) { gt_f32 x, y; x.u = (u32)a; y.u = (u32)b; x.f /= y.f; return (u64)x.u; }\n"
+    "static u64 __gt_f32_floordiv(u64 a, u64 b) {\n"
+    "    gt_f32 x, y; i64 t; x.u = (u32)a; y.u = (u32)b; x.f /= y.f; t = (i64)x.f;\n"
+    "    if ((float)t > x.f) t--;\n"
+    "    x.f = (float)t; return (u64)x.u;\n"
+    "}\n"
+    "static u64 __gt_f32_eq(u64 a, u64 b) { gt_f32 x, y; x.u = (u32)a; y.u = (u32)b; return x.f == y.f; }\n"
+    "static u64 __gt_f32_ne(u64 a, u64 b) { gt_f32 x, y; x.u = (u32)a; y.u = (u32)b; return x.f != y.f; }\n"
+    "static u64 __gt_f32_lt(u64 a, u64 b) { gt_f32 x, y; x.u = (u32)a; y.u = (u32)b; return x.f < y.f; }\n"
+    "static u64 __gt_f32_le(u64 a, u64 b) { gt_f32 x, y; x.u = (u32)a; y.u = (u32)b; return x.f <= y.f; }\n"
+    "static u64 __gt_f32_gt(u64 a, u64 b) { gt_f32 x, y; x.u = (u32)a; y.u = (u32)b; return x.f > y.f; }\n"
+    "static u64 __gt_f32_ge(u64 a, u64 b) { gt_f32 x, y; x.u = (u32)a; y.u = (u32)b; return x.f >= y.f; }\n"
+    "static u64 __gt_i2f64(u64 v) { gt_f64 x; x.d = (double)(i64)v; return x.u; }\n"
+    "static u64 __gt_i2f32(u64 v) { gt_f32 x; x.f = (float)(i64)v; return (u64)x.u; }\n"
+    "static u64 __gt_f64_i(u64 v) { gt_f64 x; x.u = v; return (u64)(i64)x.d; }\n"
+    "static u64 __gt_f32_i(u64 v) { gt_f32 x; x.u = (u32)v; return (u64)(i64)x.f; }\n"
+    "static u64 __gt_f64_f32(u64 v) { gt_f64 x; gt_f32 y; x.u = v; y.f = (float)x.d; return (u64)y.u; }\n"
+    "static u64 __gt_f32_f64(u64 v) { gt_f32 x; gt_f64 y; x.u = (u32)v; y.d = (double)x.f; return y.u; }\n"
+    "static u64 __gt_f64_bool(u64 v) { gt_f64 x; x.u = v; return x.d != 0.0; }\n"
+    "static u64 __gt_f32_bool(u64 v) { gt_f32 x; x.u = (u32)v; return x.f != 0.0f; }\n"
+    "static int gt_fmt(double x, char *o) {\n"
+    "    gt_f64 g; u64 bits; int n = 0, sign; double a, orig; int e = 0;\n"
+    "    g.d = x; bits = g.u;\n"
+    "    if (((bits >> 52) & 0x7ff) == 0x7ff) {\n"
+    "        if ((bits & 0xfffffffffffffull) != 0) { o[0] = 'n'; o[1] = 'a'; o[2] = 'n'; return 3; }\n"
+    "        sign = (int)(bits >> 63); if (sign) o[n++] = '-';\n"
+    "        o[n++] = 'i'; o[n++] = 'n'; o[n++] = 'f'; return n;\n"
+    "    }\n"
+    "    sign = (int)(bits >> 63); if (sign) o[n++] = '-';\n"
+    "    if ((bits << 1) == 0) { o[n++] = '0'; return n; }\n"
+    "    a = sign ? -x : x; orig = a;\n"
+    "    while (a >= 10.0) { a /= 10.0; e++; }\n"
+    "    while (a < 1.0) { a *= 10.0; e--; }\n"
+    "    if (e >= -4 && e < 6) {\n"
+    "        int k = 5 - e; long long sc = 1; long long s; char d[20]; int dn = 0; int p = e + 1; int i;\n"
+    "        while (k-- > 0) sc *= 10;\n"
+    "        s = (long long)(orig * (double)sc + 0.5);\n"
+    "        if (s < 1000000LL) {\n"
+    "            do { d[dn++] = (char)('0' + (int)(s % 10)); s /= 10; } while (s && dn < 19);\n"
+    "            while (dn < 6) d[dn++] = '0';\n"
+    "            if (p <= 0) {\n"
+    "                int z = -p;\n"
+    "                o[n++] = '0'; o[n++] = '.';\n"
+    "                while (z-- > 0) o[n++] = '0';\n"
+    "                for (i = 0; i < 6; i++) o[n++] = d[5 - i];\n"
+    "            } else {\n"
+    "                for (i = 0; i < p; i++) o[n++] = d[dn - 1 - i];\n"
+    "                if (p < 6) { o[n++] = '.'; for (i = p; i < 6; i++) o[n++] = d[dn - 1 - i]; }\n"
+    "            }\n"
+    "            { int dot = -1, j; for (j = 0; j < n; j++) if (o[j] == '.') { dot = j; break; }\n"
+    "              if (dot >= 0) { while (n > dot + 1 && o[n - 1] == '0') n--; if (n == dot + 1) n = dot; } }\n"
+    "            return n;\n"
+    "        }\n"
+    "    }\n"
+    "    {\n"
+    "        long long s = (long long)(a * 1000000.0 + 0.5); char d[8]; int dn = 0; int i;\n"
+    "        if (s >= 10000000LL) { s /= 10; e++; }\n"
+    "        do { d[dn++] = (char)('0' + (int)(s % 10)); s /= 10; } while (s && dn < 7);\n"
+    "        while (dn < 7) d[dn++] = '0';\n"
+    "        o[n++] = d[6];\n"
+    "        { int last = 0; for (i = 0; i < 6; i++) if (d[5 - i] != '0') last = i + 1;\n"
+    "          if (last) { o[n++] = '.'; for (i = 0; i < last; i++) o[n++] = d[5 - i]; } }\n"
+    "        o[n++] = 'e'; o[n++] = e < 0 ? '-' : '+';\n"
+    "        { int ae = e < 0 ? -e : e; char ed[4]; int en = 0;\n"
+    "          do { ed[en++] = (char)('0' + ae % 10); ae /= 10; } while (ae);\n"
+    "          while (en < 2) ed[en++] = '0';\n"
+    "          while (en > 0) o[n++] = ed[--en]; }\n"
+    "        return n;\n"
+    "    }\n"
+    "}\n"
+    "static u64 __gt_putf64(u64 v) { gt_f64 x; char b[80]; int n; x.u = v; n = gt_fmt(x.d, b); gt_wb(b, (u64)n); return 0; }\n"
+    "static u64 __gt_putf32(u64 v) { gt_f32 x; gt_f64 y; char b[80]; int n; x.u = (u32)v; y.d = (double)x.f;"
+    " n = gt_fmt(y.d, b); gt_wb(b, (u64)n); return 0; }\n"
+    "\n";
+
+/* ---------------- 辅助 ---------------- */
+
+static int func_index(Cg *c, const char *name) {
+    uint32_t i;
+    for (i = 0; i < c->nfuncs; i++) {
+        if (strcmp(c->funcs[i]->name, name) == 0) return (int)i;
+    }
+    return -1;
+}
+
+static void add_extern(Cg *c, const char *name) {
+    uint32_t i;
+    for (i = 0; i < c->nexterns; i++) {
+        if (strcmp(c->externs[i], name) == 0) return;
+    }
+    c->externs = (char **)gt_xrealloc(c->externs, sizeof(char *) * (c->nexterns + 1));
+    c->externs[c->nexterns++] = gt_xstrdup(name);
+}
+
+static int is_string_sym(const char *name) {
+    uint32_t i, n = gt_front_string_count();
+    for (i = 0; i < n; i++) {
+        const GtStrLit *lit = gt_front_string_at(i);
+        if (lit && strcmp(lit->name, name) == 0) return 1;
+    }
+    return 0;
+}
+
+static void emit_callee(Cg *c, const char *name) {
+    int idx = func_index(c, name);
+    if (idx >= 0) {
+        if (strcmp(name, "main") == 0) o(c, "main");
+        else of(c, "gtf_%d", idx);
+    } else {
+        o(c, name);
+    }
+}
+
+static void emit_opnd(Cg *c, const GtOperand *op) {
+    if (op->kind == GT_OK_VREG) of(c, "vr[%d]", op->id);
+    else if (op->kind == GT_OK_IMM) of(c, "((u64)%lldLL)", (long long)op->imm);
+    else o(c, "0ULL");
+}
+
+static void emit_mem(Cg *c, const GtOperand *m) {
+    o(c, "(");
+    if (m->id >= 0) of(c, "vr[%d]", m->id);
+    else o(c, "0ULL");
+    if (m->index >= 0) of(c, " + vr[%d] * %dULL", m->index, m->scale ? m->scale : 1);
+    if (m->disp) of(c, " + %dLL", m->disp);
+    o(c, ")");
+}
+
+static const char *cond_expr(int cc) {
+    switch (cc) {
+    case GT_CC_E: return "ga == gb";
+    case GT_CC_NE: return "ga != gb";
+    case GT_CC_L: return "(i64)ga < (i64)gb";
+    case GT_CC_LE: return "(i64)ga <= (i64)gb";
+    case GT_CC_G: return "(i64)ga > (i64)gb";
+    case GT_CC_GE: return "(i64)ga >= (i64)gb";
+    case GT_CC_B: return "ga < gb";
+    case GT_CC_BE: return "ga <= gb";
+    case GT_CC_A: return "ga > gb";
+    case GT_CC_AE: return "ga >= gb";
+    case GT_CC_S: return "((i64)ga < 0)";
+    case GT_CC_NS: return "((i64)ga >= 0)";
+    default: return "0";
+    }
+}
+
+static void emit_inst(Cg *c, const GtInst *ins) {
+    switch ((GtOp)ins->op) {
+    case GT_OP_NOP:
+        o(c, "  ;\n");
+        break;
+    case GT_OP_MOV:
+        o(c, "  ");
+        emit_opnd(c, &ins->ops[0]);
+        o(c, " = ");
+        emit_opnd(c, &ins->ops[1]);
+        o(c, ";\n");
+        break;
+    case GT_OP_ADD:
+    case GT_OP_SUB:
+    case GT_OP_MUL:
+    case GT_OP_AND:
+    case GT_OP_OR:
+    case GT_OP_XOR:
+        o(c, "  ");
+        emit_opnd(c, &ins->ops[0]);
+        o(c, " = ");
+        emit_opnd(c, &ins->ops[1]);
+        of(c, " %s ", ins->op == GT_OP_ADD ? "+" : ins->op == GT_OP_SUB ? "-" : ins->op == GT_OP_MUL ? "*"
+                      : ins->op == GT_OP_AND ? "&" : ins->op == GT_OP_OR ? "|" : "^");
+        emit_opnd(c, &ins->ops[2]);
+        o(c, ";\n");
+        break;
+    case GT_OP_DIV:
+    case GT_OP_MOD:
+        o(c, "  ");
+        emit_opnd(c, &ins->ops[0]);
+        o(c, " = (u64)((i64)");
+        emit_opnd(c, &ins->ops[1]);
+        o(c, (GtOp)ins->op == GT_OP_DIV ? " / (i64)" : " % (i64)");
+        emit_opnd(c, &ins->ops[2]);
+        o(c, ");\n");
+        break;
+    case GT_OP_NOT:
+        o(c, "  ");
+        emit_opnd(c, &ins->ops[0]);
+        o(c, " = ~");
+        emit_opnd(c, &ins->ops[1]);
+        o(c, ";\n");
+        break;
+    case GT_OP_NEG:
+        o(c, "  ");
+        emit_opnd(c, &ins->ops[0]);
+        o(c, " = (u64)(0 - ");
+        emit_opnd(c, &ins->ops[1]);
+        o(c, ");\n");
+        break;
+    case GT_OP_SHL:
+        o(c, "  ");
+        emit_opnd(c, &ins->ops[0]);
+        o(c, " = ");
+        emit_opnd(c, &ins->ops[1]);
+        o(c, " << (");
+        emit_opnd(c, &ins->ops[2]);
+        o(c, " & 63ULL);\n");
+        break;
+    case GT_OP_SHR:
+    case GT_OP_SAR:
+        o(c, "  ");
+        emit_opnd(c, &ins->ops[0]);
+        o(c, (GtOp)ins->op == GT_OP_SHR ? " = " : " = (u64)((i64)");
+        emit_opnd(c, &ins->ops[1]);
+        o(c, (GtOp)ins->op == GT_OP_SHR ? " >> (" : " >> (");
+        emit_opnd(c, &ins->ops[2]);
+        o(c, (GtOp)ins->op == GT_OP_SHR ? " & 63ULL);\n" : " & 63ULL));\n");
+        break;
+    case GT_OP_CMP:
+    case GT_OP_TEST:
+        o(c, "  ga = ");
+        emit_opnd(c, &ins->ops[0]);
+        if ((GtOp)ins->op == GT_OP_CMP) {
+            o(c, "; gb = ");
+            emit_opnd(c, &ins->ops[1]);
+        } else {
+            o(c, " & ");
+            emit_opnd(c, &ins->ops[1]);
+            o(c, "; gb = 0");
+        }
+        o(c, ";\n");
+        break;
+    case GT_OP_JMP:
+        of(c, "  goto Lbb%d;\n", ins->ops[0].id);
+        break;
+    case GT_OP_JCC:
+        of(c, "  if (%s) goto Lbb%d;\n", cond_expr((int)ins->ops[0].imm), ins->ops[1].id);
+        break;
+    case GT_OP_CALL: {
+        uint32_t i;
+        o(c, "  ");
+        emit_opnd(c, &ins->ops[0]);
+        o(c, " = ");
+        emit_callee(c, ins->ops[1].sym);
+        o(c, "(");
+        for (i = 2; i < ins->nops; i++) {
+            if (i > 2) o(c, ", ");
+            emit_opnd(c, &ins->ops[i]);
+        }
+        o(c, ");\n");
+        break;
+    }
+    case GT_OP_ARG:
+        of(c, "  vr[%d] = fp%lld;\n", ins->ops[0].id, (long long)ins->ops[1].imm);
+        break;
+    case GT_OP_RET:
+        if (ins->nops < 1) {
+            o(c, "  return 0;\n");
+        } else if (ins->ops[0].kind == GT_OK_IMM) {
+            of(c, "  return ((u64)%lldLL);\n", (long long)ins->ops[0].imm);
+        } else {
+            o(c, "  return ");
+            emit_opnd(c, &ins->ops[0]);
+            o(c, ";\n");
+        }
+        break;
+    case GT_OP_SAFEPOINT:
+        o(c, "  ;\n");
+        break;
+    case GT_OP_TRAP:
+        o(c, "  gt_trap();\n");
+        break;
+    case GT_OP_ADDR:
+        o(c, "  ");
+        emit_opnd(c, &ins->ops[0]);
+        o(c, " = gt_pv((const void *)");
+        o(c, ins->ops[1].sym);
+        o(c, ");\n");
+        if (!is_string_sym(ins->ops[1].sym)) add_extern(c, ins->ops[1].sym);
+        break;
+    case GT_OP_LOAD:
+        o(c, "  ");
+        emit_opnd(c, &ins->ops[0]);
+        o(c, " = gt_ld(");
+        emit_mem(c, &ins->ops[1]);
+        of(c, ", %dULL);\n", ins->ops[1].size ? ins->ops[1].size : 8);
+        break;
+    case GT_OP_STORE:
+        o(c, "  gt_st(");
+        emit_mem(c, &ins->ops[0]);
+        o(c, ", ");
+        emit_opnd(c, &ins->ops[1]);
+        of(c, ", %dULL);\n", ins->ops[0].size ? ins->ops[0].size : 8);
+        break;
+    case GT_OP_LEA:
+        o(c, "  ");
+        emit_opnd(c, &ins->ops[0]);
+        o(c, " = ");
+        emit_mem(c, &ins->ops[1]);
+        o(c, ";\n");
+        break;
+    default:
+        of(c, "  /* unsupported LIR op %d */\n", (int)ins->op);
+        break;
+    }
+}
+
+static void emit_func(Cg *c, const GtFunc *f, uint32_t idx) {
+    uint32_t i;
+    int is_main = (strcmp(f->name, "main") == 0);
+    if (is_main) o(c, "u64 main(");
+    else of(c, "static u64 gtf_%u(", idx);
+    for (i = 0; i < f->nparams; i++) {
+        if (i) o(c, ", ");
+        of(c, "u64 fp%u", i);
+    }
+    o(c, f->nparams ? ") {\n" : "void) {\n");
+    of(c, "  u64 vr[%u]; u64 ga = 0, gb = 0;\n", f->vreg_count ? f->vreg_count : 1);
+    for (i = 0; i < f->nblocks; i++) {
+        const GtBlock *blk = &f->blocks[i];
+        int32_t cur = blk->first;
+        of(c, "Lbb%u:;\n", blk->id);
+        while (cur >= 0) {
+            const GtInst *ins = &f->insts[cur];
+            emit_inst(c, ins);
+            cur = ins->next;
+        }
+    }
+    o(c, "  return 0;\n}\n\n");
+}
+
+char *gt_cgen_source(const GtFunc *const *funcs, uint32_t nfuncs, uint8_t bits) {
+    Cg c;
+    uint32_t i;
+    char *result;
+    memset(&c, 0, sizeof(c));
+    c.b = gt_buf_new();
+    c.funcs = funcs;
+    c.nfuncs = nfuncs;
+    c.bits = bits;
+
+    o(&c, "/* generated by gtc C backend */\n");
+    o(&c, bits == 32 ? "typedef unsigned int gt_word;\n" : "typedef unsigned long long gt_word;\n");
+    o(&c, k_runtime);
+
+    /* 字符串字面量 */
+    for (i = 0; i < gt_front_string_count(); i++) {
+        const GtStrLit *lit = gt_front_string_at(i);
+        uint32_t k;
+        if (!lit) continue;
+        of(&c, "static const char %s[] = {", lit->name);
+        for (k = 0; k < lit->len; k++) {
+            of(&c, "%u,", (unsigned)(unsigned char)lit->data[k]);
+        }
+        o(&c, "0};\n");
+    }
+
+    /* 用户函数原型 */
+    for (i = 0; i < nfuncs; i++) {
+        const GtFunc *f = funcs[i];
+        uint32_t k;
+        if (strcmp(f->name, "main") == 0) {
+            o(&c, "u64 main(");
+        } else {
+            of(&c, "static u64 gtf_%u(", i);
+        }
+        for (k = 0; k < f->nparams; k++) {
+            if (k) o(&c, ", ");
+            of(&c, "u64 fp%u", k);
+        }
+        o(&c, f->nparams ? ");\n" : "void);\n");
+    }
+    o(&c, "\n");
+
+    /* 外部符号（非字符串 ADDR） */
+    for (i = 0; i < nfuncs; i++) {
+        const GtFunc *f = funcs[i];
+        uint32_t k;
+        for (k = 0; k < f->ninsts; k++) {
+            const GtInst *ins = &f->insts[k];
+            if ((GtOp)ins->op == GT_OP_ADDR && !is_string_sym(ins->ops[1].sym)) {
+                add_extern(&c, ins->ops[1].sym);
+            }
+        }
+    }
+    for (i = 0; i < c.nexterns; i++) of(&c, "extern char %s[];\n", c.externs[i]);
+
+    for (i = 0; i < nfuncs; i++) emit_func(&c, funcs[i], i);
+
+    gt_buf_add(c.b, "", 1);
+    result = (char *)gt_xmalloc(c.b->len);
+    memcpy(result, c.b->data, c.b->len);
+    gt_buf_free(c.b);
+    for (i = 0; i < c.nexterns; i++) free(c.externs[i]);
+    free(c.externs);
+    return result;
+}
+
+void gt_cgen_free(char *src) { free(src); }

@@ -110,6 +110,7 @@ typedef struct GtToken {
     uint16_t line;
     uint16_t col;
     int64_t ival; /* TK_INT */
+    double fval;  /* TK_FLOAT */
     char *text;   /* TK_IDENT / TK_STRING（解码后） */
 } GtToken;
 
@@ -130,6 +131,8 @@ typedef enum AstType {
     ATY_I64,
     ATY_BOOL,
     ATY_STR,
+    ATY_F64,
+    ATY_F32,
     ATY_VOID,
     ATY_OTHER
 } AstType;
@@ -155,6 +158,7 @@ typedef enum AstExprKind {
     AX_STRUCTLIT,
     AX_ENUMVAL,
     AX_MATCH,
+    AX_FLOAT,
     AX_ERROR
 } AstExprKind;
 
@@ -241,7 +245,8 @@ typedef struct AstExpr {
     uint16_t col;
     union {
         int64_t ival;
-        char *str; /* AX_STR：已解码的字节串 */
+        double fval; /* AX_FLOAT */
+        char *str;   /* AX_STR：已解码的字节串 */
         struct {
             char *name;
         } ident;

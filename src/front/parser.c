@@ -167,13 +167,10 @@ static AstType parse_type(Ps *p, char **out_name) {
     if (strcmp(t->text, "bool") == 0) return ATY_BOOL;
     if (strcmp(t->text, "str") == 0 || strcmp(t->text, "string") == 0) return ATY_STR;
     if (strcmp(t->text, "void") == 0) return ATY_VOID;
-    if (strcmp(t->text, "f64") == 0 || strcmp(t->text, "f32") == 0 || strcmp(t->text, "float") == 0) {
-        gt_diag(GT_DIAG_ERROR, "%s:%u:%u: E004: 暂不支持浮点类型 `%s`（当前仅整数）", p->name, (unsigned)t->line,
-                (unsigned)t->col, t->text);
-        p->errors++;
-        p->failed = true;
-        return ATY_OTHER;
+    if (strcmp(t->text, "f64") == 0 || strcmp(t->text, "float") == 0 || strcmp(t->text, "double") == 0) {
+        return ATY_F64;
     }
+    if (strcmp(t->text, "f32") == 0 || strcmp(t->text, "float32") == 0) return ATY_F32;
     if (out_name) *out_name = dup_text(t->text);
     return ATY_OTHER;
 }
@@ -323,12 +320,12 @@ static AstExpr *parse_primary(Ps *p) {
         advance(p);
         return e;
     }
-    case GT_TK_FLOAT:
-        gt_diag(GT_DIAG_ERROR, "%s:%u:%u: E004: 暂不支持浮点字面量（当前仅整数）", p->name, (unsigned)t->line,
-                (unsigned)t->col);
-        p->errors++;
-        p->failed = true;
-        return NULL;
+    case GT_TK_FLOAT: {
+        AstExpr *e = new_expr(AX_FLOAT, t->line, t->col);
+        e->u.fval = t->fval;
+        advance(p);
+        return e;
+    }
     case GT_TK_STRING: {
         AstExpr *e = new_expr(AX_STR, t->line, t->col);
         e->u.str = dup_text(t->text);
@@ -426,6 +423,12 @@ static AstExpr *parse_pat_literal(Ps *p) {
     if (at(p, GT_TK_MINUS)) {
         AstExpr *e;
         advance(p);
+        if (at(p, GT_TK_FLOAT)) {
+            e = new_expr(AX_FLOAT, t->line, t->col);
+            e->u.fval = -cur(p)->fval;
+            advance(p);
+            return e;
+        }
         if (!at(p, GT_TK_INT)) {
             perr(p, cur(p), "期望整数，实际是 %s", gt_tok_name((GtTok)cur(p)->kind));
             return NULL;
@@ -439,6 +442,12 @@ static AstExpr *parse_pat_literal(Ps *p) {
     case GT_TK_INT: {
         AstExpr *e = new_expr(AX_INT, t->line, t->col);
         e->u.ival = t->ival;
+        advance(p);
+        return e;
+    }
+    case GT_TK_FLOAT: {
+        AstExpr *e = new_expr(AX_FLOAT, t->line, t->col);
+        e->u.fval = t->fval;
         advance(p);
         return e;
     }
@@ -505,8 +514,8 @@ static AstPattern *parse_pattern_atom(Ps *p) {
             return pat;
         }
     }
-    if (at(p, GT_TK_INT) || at(p, GT_TK_TRUE) || at(p, GT_TK_FALSE) || at(p, GT_TK_STRING) ||
-        at(p, GT_TK_MINUS)) {
+    if (at(p, GT_TK_INT) || at(p, GT_TK_FLOAT) || at(p, GT_TK_TRUE) || at(p, GT_TK_FALSE) ||
+        at(p, GT_TK_STRING) || at(p, GT_TK_MINUS)) {
         AstExpr *lo = parse_pat_literal(p);
         AstPattern *pat;
         if (!lo) return NULL;

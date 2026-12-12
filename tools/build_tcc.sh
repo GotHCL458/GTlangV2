@@ -46,3 +46,7 @@ case "$(uname -s)" in
 esac
 
 ls -l "$TCC_SRC/libtcc.a"
+
+# 四目标内嵌 TCC（纯 C 后端）
+cd "$(dirname "$0")/.."
+bash tools/gen_tcc_blob.sh

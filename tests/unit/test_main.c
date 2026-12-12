@@ -979,6 +979,14 @@ static void test_front_check(void) {
     CHECK(gt_front_check_source("forelse.gt",
                                 "fn main() -> i64 { for i in 0..2 { }\n else { put(1) }\n return 0 }\n") == 0);
     CHECK(gt_front_check_source("badlabel.gt", "fn main() -> i64 { break nope\n return 0 }\n") > 0);
+    CHECK(gt_front_check_source("float.gt",
+                                "fn main() -> i64 { put(1.5 + 2.25)\n"
+                                " put(1e20)\n put(0.0015)\n return 0 }\n") == 0);
+    CHECK(gt_front_check_source("floatfn.gt",
+                                "fn f(x: f64) -> f64 { x * 2.0 }\n"
+                                "fn main() -> i64 { put(f(1.5))\n return 0 }\n") == 0);
+    CHECK(gt_front_check_source("floatbad.gt",
+                                "fn main() -> i64 { return 1.5 + 1.0 }\n") > 0);
 }
 
 static void test_front_build(void) {
@@ -1053,6 +1061,20 @@ static void test_front_build(void) {
         remove("gt_front_hello.elf");
         CHECK(gt_front_build_source("hello.gt", hello, "i686-linux", "gt_front_hello32.elf", err, sizeof(err)) == 0);
         remove("gt_front_hello32.elf");
+    }
+
+    /* 浮点：64 位目标可构建；32 位目标明确拒绝 */
+    {
+        const char *fl = "fn main() -> i64 {\n put(1.5)\n return 0\n}\n";
+        err[0] = '\0';
+        CHECK(gt_front_build_source("float.gt", fl, "x86_64-win64", "gt_front_float.exe", err, sizeof(err)) == 0);
+        remove("gt_front_float.exe");
+        CHECK(gt_front_build_source("float.gt", fl, "x86_64-linux", "gt_front_float.elf", err, sizeof(err)) == 0);
+        remove("gt_front_float.elf");
+        CHECK(gt_front_build_source("float.gt", fl, "i686-win32", "gt_front_float32.exe", err, sizeof(err)) == 0);
+        remove("gt_front_float32.exe");
+        CHECK(gt_front_build_source("float.gt", fl, "i686-linux", "gt_front_float32.elf", err, sizeof(err)) == 0);
+        remove("gt_front_float32.elf");
     }
 }
 
