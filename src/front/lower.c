@@ -366,6 +366,7 @@ static void ty_name_into(Lo *lo, uint8_t t, char *buf, size_t cap) {
     case ATY_STR: snprintf(buf, cap, "%s", "str"); return;
     case ATY_F64: snprintf(buf, cap, "%s", "f64"); return;
     case ATY_F32: snprintf(buf, cap, "%s", "f32"); return;
+    case ATY_DEC: snprintf(buf, cap, "%s", "decimal"); return;
     case ATY_VOID: snprintf(buf, cap, "%s", "void"); return;
     case ATY_UNKNOWN: snprintf(buf, cap, "%s", "未知"); return;
     default: snprintf(buf, cap, "%s", "不支持的类型"); return;
@@ -1481,6 +1482,16 @@ static int32_t coerce_num(Lo *lo, int32_t v, uint8_t from, uint8_t to, int *ok) 
     }
     if (from == ATY_F32 && to == ATY_F64) return call_rt1(lo, "__gt_f32_f64", v);
     if (from == ATY_F64 && to == ATY_F32) return call_rt1(lo, "__gt_f64_f32", v);
+    if (to == ATY_DEC) {
+        if (from == ATY_I64 || from == ATY_BOOL) return call_rt1(lo, "__gt_dec_from_int", v);
+        if (from == ATY_F64) {
+            g_used_floats = 1;
+            return call_rt1(lo, "__gt_dec_from_f64", v);
+        }
+        if (from == ATY_STR) return call_rt1(lo, "__gt_dec_parse", v);
+    }
+    if (from == ATY_DEC && to == ATY_F64) return call_rt1(lo, "__gt_dec_f64", v);
+    if (from == ATY_DEC && to == ATY_I64) return call_rt1(lo, "__gt_dec_i", v);
     if (ok) *ok = 0;
     return v;
 }
@@ -2154,6 +2165,8 @@ static void print_value(Lo *lo, int32_t v, uint8_t ty) {
     } else if (ty == ATY_F32) {
         g_used_floats = 1;
         call_void1(lo, "__gt_putf32", v);
+    } else if (ty == ATY_DEC) {
+        call_void1(lo, "__gt_putdec", v);
     } else if (is_list_ty(ty) || is_set_ty(ty)) print_seq(lo, v, ty);
     else if (is_map_ty(ty)) print_map(lo, v, ty);
     else if (is_closure_ty(ty)) call_void1(lo, "__gt_puts", lower_str_lit(lo, "<fn>"));
@@ -2293,7 +2306,7 @@ static int32_t lower_print(Lo *lo, AstExpr *e, int newline, uint8_t *ty) {
         if (at == ATY_VOID) continue;
         if (at == ATY_UNKNOWN) at = ATY_I64;
         if (at == ATY_I64 || at == ATY_STR || at == ATY_BOOL || at == ATY_F64 || at == ATY_F32 ||
-            is_multi_ty(at) || is_list_ty(at) || is_set_ty(at) || is_map_ty(at)) {
+            at == ATY_DEC || is_multi_ty(at) || is_list_ty(at) || is_set_ty(at) || is_map_ty(at)) {
             print_value(lo, v, at);
         } else {
             lerr(lo, e->u.call.args[i]->line, e->u.call.args[i]->col, "E405", "put/print 暂不支持该类型（%s）",
@@ -2324,6 +2337,15 @@ static int32_t lower_conv(Lo *lo, AstExpr *e, uint8_t to, uint8_t *ty) {
     int32_t v;
     if (e->u.call.nargs != 1) return conv_error(lo, e, ty, "数值转换函数需要且仅需要 1 个实参");
     v = lower_expr(lo, e->u.call.args[0], &at);
+    if (to == ATY_DEC) {
+        int ok = 0;
+        int32_t cv = coerce_num(lo, v, at, ATY_DEC, &ok);
+        if (!ok && at != ATY_DEC && at != ATY_UNKNOWN) {
+            return conv_error(lo, e, ty, "decimal() 不支持该实参类型");
+        }
+        *ty = ATY_DEC;
+        return cv;
+    }
     if (to == ATY_STR) {
         if (at == ATY_STR) {
             *ty = ATY_STR;
@@ -2333,6 +2355,7 @@ static int32_t lower_conv(Lo *lo, AstExpr *e, uint8_t to, uint8_t *ty) {
         else if (at == ATY_BOOL) v = call_rt1(lo, "__gt_bool_str", v);
         else if (at == ATY_F64) v = call_rt1(lo, "__gt_f64_str", v);
         else if (at == ATY_F32) v = call_rt1(lo, "__gt_f32_str", v);
+        else if (at == ATY_DEC) v = call_rt1(lo, "__gt_dec_str", v);
         else if (at != ATY_UNKNOWN) return conv_error(lo, e, ty, "str() 不支持该实参类型");
         *ty = ATY_STR;
         return v;
@@ -2346,6 +2369,8 @@ static int32_t lower_conv(Lo *lo, AstExpr *e, uint8_t to, uint8_t *ty) {
         } else if (at == ATY_F32) {
             g_used_floats = 1;
             v = call_rt1(lo, "__gt_f32_i", v);
+        } else if (at == ATY_DEC) {
+            v = call_rt1(lo, "__gt_dec_i", v);
         } else if (at != ATY_I64 && at != ATY_BOOL && at != ATY_UNKNOWN) {
             return conv_error(lo, e, ty, "int() 不支持该实参类型");
         }
@@ -2820,6 +2845,7 @@ static int32_t lower_call(Lo *lo, AstExpr *e, uint8_t *ty) {
             return lower_conv(lo, e, ATY_F64, ty);
         if (strcmp(nm, "f32") == 0) return lower_conv(lo, e, ATY_F32, ty);
         if (strcmp(nm, "bool") == 0) return lower_conv(lo, e, ATY_BOOL, ty);
+        if (strcmp(nm, "decimal") == 0 || strcmp(nm, "dec") == 0) return lower_conv(lo, e, ATY_DEC, ty);
         if (strcmp(nm, "str") == 0 || strcmp(nm, "string") == 0) return lower_conv(lo, e, ATY_STR, ty);
         if (strcmp(nm, "len") == 0) {
             uint8_t at = ATY_UNKNOWN;
@@ -3760,6 +3786,49 @@ static int32_t lower_binary(Lo *lo, AstExpr *e, uint8_t *ty) {
                 return d;
             }
         }
+        if (lt == ATY_DEC || rt == ATY_DEC) {
+            const char *sym = NULL;
+            int ok1 = 1, ok2 = 1;
+            a = coerce_num(lo, a, lt, ATY_DEC, &ok1);
+            b = coerce_num(lo, b, rt, ATY_DEC, &ok2);
+            if (!ok1 || !ok2) {
+                lerr(lo, e->line, e->col, "E202", "十进制运算类型不兼容：%s 与 %s", ty_name(lo, lt),
+                     ty_name(lo, rt));
+                *ty = ATY_UNKNOWN;
+                {
+                    int32_t d = new_vreg(lo);
+                    emit_move_imm(lo, d, 0);
+                    return d;
+                }
+            }
+            if (is_cmp) {
+                int32_t c = call_rt2(lo, "__gt_dec_cmp", a, b);
+                int32_t z = new_vreg(lo);
+                emit_move_imm(lo, z, 0);
+                *ty = ATY_BOOL;
+                return lower_compare(lo, op, c, z);
+            }
+            switch (op) {
+            case AB_ADD: sym = "__gt_dec_add"; break;
+            case AB_SUB: sym = "__gt_dec_sub"; break;
+            case AB_MUL: sym = "__gt_dec_mul"; break;
+            case AB_DIV:
+            case AB_IDIV: sym = "__gt_dec_div"; break;
+            case AB_MOD: sym = "__gt_dec_rem"; break;
+            default: sym = NULL; break;
+            }
+            if (!sym) {
+                lerr(lo, e->line, e->col, "E203", "decimal 不支持该二元运算");
+                *ty = ATY_UNKNOWN;
+                {
+                    int32_t d = new_vreg(lo);
+                    emit_move_imm(lo, d, 0);
+                    return d;
+                }
+            }
+            *ty = ATY_DEC;
+            return call_rt2(lo, sym, a, b);
+        }
         if (is_float_ty(lt) || is_float_ty(rt)) {
             uint8_t ft = (lt == ATY_F64 || rt == ATY_F64) ? ATY_F64 : ATY_F32;
             const char *sym = NULL;
@@ -3921,6 +3990,16 @@ static int32_t lower_unary(Lo *lo, AstExpr *e, uint8_t *ty) {
             return dst;
         }
         lerr(lo, e->line, e->col, "E203", "浮点仅支持一元 -（! / ~ 需先转 bool/int）");
+        *ty = ATY_UNKNOWN;
+        emit_move_imm(lo, dst, 0);
+        return dst;
+    }
+    if (st == ATY_DEC) {
+        if (e->u.un.op == AU_NEG) {
+            *ty = ATY_DEC;
+            return call_rt1(lo, "__gt_dec_neg", v);
+        }
+        lerr(lo, e->line, e->col, "E203", "decimal 仅支持一元 -");
         *ty = ATY_UNKNOWN;
         emit_move_imm(lo, dst, 0);
         return dst;
@@ -4249,6 +4328,18 @@ static int32_t lower_expr(Lo *lo, AstExpr *e, uint8_t *out_ty) {
         g_used_floats = 1;
         emit_move_imm(lo, r, f64_to_bits(e->u.fval));
         *out_ty = ATY_F64;
+        return r;
+    }
+    case AX_DECIMAL: {
+        const char *sym = str_intern(e->u.dec, (uint32_t)strlen(e->u.dec));
+        int32_t r = new_vreg(lo);
+        GtOperand ops[2];
+        int32_t lit;
+        ops[0] = gt_op_vreg(lit = new_vreg(lo), 8);
+        ops[1] = gt_op_sym(sym, 8);
+        emit(lo, GT_OP_ADDR, ops, 2);
+        r = call_rt1(lo, "__gt_dec_parse", lit);
+        *out_ty = ATY_DEC;
         return r;
     }
     case AX_IDENT:

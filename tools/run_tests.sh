@@ -240,6 +240,17 @@ if [[ "$dyn_out" != "$dyn_expect" ]]; then
 fi
 rm -f "./build/dyn_demo${EXE}"
 
+echo "[test] frontend decimal (字面量/算术/比较/转换/格式化)"
+"./build/gtc${EXE}" build tests/gt/decimal.gt -o "./build/decimal_demo${EXE}"
+dec_out="$("./build/decimal_demo${EXE}")"
+dec_expect="$(printf '0.3\ntrue\n3\n0.25\n3.5\n0.333333\n-0.1\ntrue\nfalse\ntrue\n3\n0.5\n2.5\n3.75\n2.25\n0.5\n2.5\ntrue\n123456789012345678\n2')"
+if [[ "$dec_out" != "$dec_expect" ]]; then
+  echo "[test] FAIL: decimal 输出不匹配" >&2
+  printf '%s\n' "$dec_out" >&2
+  exit 1
+fi
+rm -f "./build/decimal_demo${EXE}"
+
 echo "[test] embedded tcc assertion"
 if [[ -f vendor/tinycc/libtcc.a ]]; then
   grep -q "TinyCC" <<<"$doctor_out" || { echo "[test] FAIL: embedded tcc expected but not reported" >&2; exit 1; }

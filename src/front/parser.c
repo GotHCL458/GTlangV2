@@ -388,6 +388,7 @@ static AstType parse_type(Ps *p, char **out_name) {
         return ATY_F64;
     }
     if (strcmp(t->text, "f32") == 0 || strcmp(t->text, "float32") == 0) return ATY_F32;
+    if (strcmp(t->text, "decimal") == 0 || strcmp(t->text, "dec") == 0) return ATY_DEC;
     if (out_name) *out_name = dup_text(t->text);
     return ATY_OTHER;
 }
@@ -730,6 +731,12 @@ static AstExpr *parse_primary(Ps *p) {
         advance(p);
         return e;
     }
+    case GT_TK_DECIMAL: {
+        AstExpr *e = new_expr(AX_DECIMAL, t->line, t->col);
+        e->u.dec = dup_text(t->text);
+        advance(p);
+        return e;
+    }
     case GT_TK_STRING: {
         char *txt = dup_text(t->text);
         AstExpr *e = build_interp(p, txt, t->line, t->col);
@@ -958,6 +965,12 @@ static AstExpr *parse_pat_literal(Ps *p) {
     case GT_TK_FLOAT: {
         AstExpr *e = new_expr(AX_FLOAT, t->line, t->col);
         e->u.fval = t->fval;
+        advance(p);
+        return e;
+    }
+    case GT_TK_DECIMAL: {
+        AstExpr *e = new_expr(AX_DECIMAL, t->line, t->col);
+        e->u.dec = dup_text(t->text);
         advance(p);
         return e;
     }
@@ -2634,6 +2647,9 @@ static void free_expr(AstExpr *e) {
     switch ((AstExprKind)e->kind) {
     case AX_STR:
         free(e->u.str);
+        break;
+    case AX_DECIMAL:
+        free(e->u.dec);
         break;
     case AX_IDENT:
         free(e->u.ident.name);

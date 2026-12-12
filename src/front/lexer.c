@@ -44,6 +44,7 @@ const char *gt_tok_name(GtTok k) {
     case GT_TK_IDENT: return "标识符";
     case GT_TK_INT: return "整数";
     case GT_TK_FLOAT: return "浮点";
+    case GT_TK_DECIMAL: return "十进制";
     case GT_TK_STRING: return "字符串";
     case GT_TK_RAWSTRING: return "原始字符串";
     case GT_TK_FN: return "fn";
@@ -331,6 +332,22 @@ static void lex_number(Lx *lx) {
             }
         }
     }
+    /* 十进制字面量：数字后紧跟 d，且 d 后不是标识符字符 */
+    if (base == 10 && lx->pos < lx->len && s[lx->pos] == 'd' &&
+        (lx->pos + 1 >= lx->len || !is_ident_cont((unsigned char)s[lx->pos + 1]))) {
+        size_t n = lx->pos - start;
+        char *buf;
+        size_t i, k = 0;
+        lx->pos++;
+        lx->col++;
+        buf = (char *)gt_xmalloc(n + 1);
+        for (i = 0; i < n; i++) {
+            if (s[start + i] != '_') buf[k++] = s[start + i];
+        }
+        buf[k] = '\0';
+        push_tok(lx, GT_TK_DECIMAL, line, col, buf, 0);
+        return;
+    }
     if (digits == 0) lx_error(lx, line, col, "非法的数字字面量");
     if (overflow) lx_error(lx, line, col, "整数字面量溢出 i64 范围");
     if (is_float) {
@@ -345,8 +362,7 @@ static void lex_number(Lx *lx) {
         lx->toks[lx->n - 1].fval = strtod(buf, NULL);
         free(buf);
         return;
-    }
-    push_tok(lx, GT_TK_INT, line, col, NULL, v);
+    }    push_tok(lx, GT_TK_INT, line, col, NULL, v);
 }
 
 static void lex_ident(Lx *lx) {

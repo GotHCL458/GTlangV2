@@ -1,0 +1,30 @@
+// decimal：精确十进制（字面量/算术/比较/转换/格式化）
+fn main() {
+    a := 0.1d
+    b := 0.2d
+    put(a + b)
+    put(a + b == 0.3d)
+    put(1.5d * 2.0d)
+    put(1d / 4d)
+    put(3.75d - 0.25d)
+    put(1.0d / 3.0d)
+    put(-a)
+    put(a < b)
+    put(a >= b)
+    put(a != b)
+    put(int(3.99d))
+    put(f64(0.5d))
+    put(str(2.5d))
+    c := decimal(3) + decimal(0.75d)
+    put(c)
+    d := decimal("1.25") + 1
+    put(d)
+    put(2.5d % 1d)
+    put(10d / 4d)
+    put(1d == 1.0d)
+    put(123456789012345678d)
+    m := 1.5d
+    m = m + 0.5d
+    put(m)
+}
+

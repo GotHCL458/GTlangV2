@@ -103,6 +103,7 @@ typedef enum GtTok {
     GT_TK_QUESTIONDOT,
     GT_TK_QUESTIONQUESTION,
     GT_TK_PIPE2, /* |> 管道 */
+    GT_TK_DECIMAL,
     GT_TK_COUNT
 } GtTok;
 
@@ -136,7 +137,8 @@ typedef enum AstType {
     ATY_F64,
     ATY_F32,
     ATY_VOID,
-    ATY_OTHER
+    ATY_OTHER,
+    ATY_DEC
 } AstType;
 
 /* 聚合类型编码：解析期以类型名保存，降级期解析为表序号编码。
@@ -176,6 +178,7 @@ typedef enum AstExprKind {
     AX_BLOCK,
     AX_OPTCHAIN,
     AX_DYNBOX,
+    AX_DECIMAL,
     AX_ERROR
 } AstExprKind;
 
@@ -352,6 +355,7 @@ typedef struct AstExpr {
             char *traitname;
             struct AstExpr *e;
         } dynbox;
+        char *dec; /* AX_DECIMAL：十进制字面量文本 */
     } u;
 } AstExpr;
 

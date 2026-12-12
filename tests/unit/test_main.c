@@ -1078,6 +1078,11 @@ static void test_front_check(void) {
                                 "fn main() -> i64 { a := C { r: 1.0 }\n show(a)\n"
                                 " d := dyn S(C { r: 2.0 })\n put(d.area())\n"
                                 " e := make()\n put(e.area())\n return 0 }\n") == 0);
+    CHECK(gt_front_check_source("decimal.gt",
+                                "fn main() -> i64 { a := 0.1d\n b := 0.2d\n put(a + b)\n"
+                                " put(a + b == 0.3d)\n put(1d / 4d)\n put(-a)\n"
+                                " put(int(3.99d))\n put(str(2.5d))\n"
+                                " c := decimal(3) + 1.25d\n put(c)\n return 0 }\n") == 0);
 }
 
 static void test_front_build(void) {
