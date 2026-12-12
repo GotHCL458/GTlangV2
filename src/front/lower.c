@@ -78,6 +78,7 @@ typedef struct Lo {
     int cur_term;
     uint32_t brk[32], cont[32];
     PList pl_brk[32], pl_cont[32];
+    const char *loop_label[32];
     int nloops;
     FnSig *sigs;
     uint32_t nsig;
@@ -1265,6 +1266,7 @@ static void lower_whilelet(Lo *lo, AstStmt *s) {
     level = lo->nloops;
     memset(&lo->pl_brk[level], 0, sizeof(PList));
     memset(&lo->pl_cont[level], 0, sizeof(PList));
+    lo->loop_label[level] = s->u.whilelet.label;
     {
         uint8_t st = ATY_UNKNOWN;
         int32_t sv = lower_expr(lo, s->u.whilelet.subj, &st);
@@ -1572,13 +1574,53 @@ static void lower_while(Lo *lo, AstStmt *s) {
     level = lo->nloops;
     memset(&lo->pl_brk[level], 0, sizeof(PList));
     memset(&lo->pl_cont[level], 0, sizeof(PList));
+    lo->loop_label[level] = s->u.whiles.label;
     body_b = mkblock(lo);
     emit_jcc_pending(lo, GT_CC_E, c, &lo->pl_brk[level]); /* 假 → 结束 */
     gb(lo, body_b);
     lo->nloops = level + 1;
     lower_body(lo, s->u.whiles.body, s->u.whiles.nbody, 1);
     lo->nloops = level;
+    lo->loop_label[level] = NULL;
     if (!lo->cur_term) emit_jmp(lo, cond_b);
+    end_b = mkblock(lo);
+    plist_patch(lo, &lo->pl_brk[level], end_b);
+    gb(lo, end_b);
+}
+
+static void lower_dowhile(Lo *lo, AstStmt *s) {
+    uint32_t body_b, cond_b, end_b;
+    int level;
+    body_b = mkblock(lo);
+    cond_b = mkblock(lo);
+    emit_jmp(lo, body_b);
+    gb(lo, body_b);
+    level = lo->nloops;
+    memset(&lo->pl_brk[level], 0, sizeof(PList));
+    memset(&lo->pl_cont[level], 0, sizeof(PList));
+    lo->loop_label[level] = NULL;
+    lo->nloops = level + 1;
+    lower_body(lo, s->u.dowhile.body, s->u.dowhile.nbody, 1);
+    lo->nloops = level;
+    if (!lo->cur_term) emit_jmp_pending(lo, &lo->pl_cont[level]);
+    plist_patch(lo, &lo->pl_cont[level], cond_b);
+    gb(lo, cond_b);
+    {
+        uint8_t ct = ATY_UNKNOWN;
+        int32_t c = lower_expr(lo, s->u.dowhile.cond, &ct);
+        GtOperand cmp[2], jcc[2];
+        if (ct != ATY_BOOL && ct != ATY_UNKNOWN) {
+            lerr(lo, s->u.dowhile.cond->line, s->u.dowhile.cond->col, "E205",
+                 "do-while 条件必须是 bool，实际是 %s", ty_name(lo, ct));
+        }
+        cmp[0] = gt_op_vreg(c, 8);
+        cmp[1] = gt_op_imm(0, 8);
+        emit(lo, GT_OP_CMP, cmp, 2);
+        jcc[0] = gt_op_imm((int64_t)GT_CC_NE, 8);
+        jcc[1] = gt_op_label(body_b);
+        emit(lo, GT_OP_JCC, jcc, 2);
+        lo->cur_term = 1;
+    }
     end_b = mkblock(lo);
     plist_patch(lo, &lo->pl_brk[level], end_b);
     gb(lo, end_b);
@@ -1616,6 +1658,7 @@ static void lower_loop(Lo *lo, AstStmt *s) {
     level = lo->nloops;
     memset(&lo->pl_brk[level], 0, sizeof(PList));
     memset(&lo->pl_cont[level], 0, sizeof(PList));
+    lo->loop_label[level] = NULL;
     if (count_v >= 0) {
         emit_cmp_jcc_pending(lo, i_v, count_v, GT_CC_GE, &lo->pl_brk[level]); /* i >= count → end */
     } else {
@@ -1645,10 +1688,12 @@ static void lower_for(Lo *lo, AstStmt *s) {
     int32_t lo_v = lower_expr(lo, s->u.fors.lo, &lt);
     int32_t hi_v = lower_expr(lo, s->u.fors.hi, &ht);
     int32_t i_v = new_vreg(lo);
-    uint32_t cond_b, body_b, step_b, end_b;
+    uint32_t cond_b, body_b, step_b, else_b, end_b;
+    PList normal_pl;
     int level;
     (void)lt;
     (void)ht;
+    memset(&normal_pl, 0, sizeof(normal_pl));
     push_scope(lo);
     emit_move(lo, i_v, lo_v);
     declare_var(lo, s->u.fors.var, i_v, ATY_I64, 1);
@@ -1659,7 +1704,9 @@ static void lower_for(Lo *lo, AstStmt *s) {
     level = lo->nloops;
     memset(&lo->pl_brk[level], 0, sizeof(PList));
     memset(&lo->pl_cont[level], 0, sizeof(PList));
-    emit_cmp_jcc_pending(lo, i_v, hi_v, GT_CC_GE, &lo->pl_brk[level]); /* i >= hi → end */
+    lo->loop_label[level] = s->u.fors.label;
+    /* 正常走完 → else 分支；break → 结束 */
+    emit_cmp_jcc_pending(lo, i_v, hi_v, GT_CC_GE, &normal_pl);
     gb(lo, body_b);
     lo->nloops = level + 1;
     {
@@ -1670,11 +1717,14 @@ static void lower_for(Lo *lo, AstStmt *s) {
         }
     }
     lo->nloops = level;
+    lo->loop_label[level] = NULL;
     if (!lo->cur_term) emit_jmp_pending(lo, &lo->pl_cont[level]);
     step_b = mkblock(lo);
+    else_b = mkblock(lo);
     end_b = mkblock(lo);
     plist_patch(lo, &lo->pl_cont[level], step_b);
     plist_patch(lo, &lo->pl_brk[level], end_b);
+    plist_patch(lo, &normal_pl, else_b);
     gb(lo, step_b);
     {
         int32_t one = new_vreg(lo);
@@ -1682,6 +1732,9 @@ static void lower_for(Lo *lo, AstStmt *s) {
         emit_bin(lo, GT_OP_ADD, i_v, i_v, one);
         emit_jmp(lo, cond_b);
     }
+    gb(lo, else_b);
+    lower_body(lo, s->u.fors.else_body, s->u.fors.nelse, 1);
+    if (!lo->cur_term) emit_jmp(lo, end_b);
     gb(lo, end_b);
     pop_scope(lo);
 }
@@ -1890,6 +1943,9 @@ static void lower_stmt(Lo *lo, AstStmt *s) {
     case AS_WHILELET:
         lower_whilelet(lo, s);
         break;
+    case AS_DOWHILE:
+        lower_dowhile(lo, s);
+        break;
     case AS_LOOP:
         lower_loop(lo, s);
         break;
@@ -1897,19 +1953,31 @@ static void lower_stmt(Lo *lo, AstStmt *s) {
         lower_for(lo, s);
         break;
     case AS_BREAK:
-        if (lo->nloops == 0) {
-            lerr(lo, s->line, s->col, "E303", "break 出现在循环外");
-            break;
+    case AS_CONTINUE: {
+        int level = -1;
+        int i;
+        if (s->u.jump.label) {
+            for (i = lo->nloops; i > 0; i--) {
+                if (lo->loop_label[i - 1] && strcmp(lo->loop_label[i - 1], s->u.jump.label) == 0) {
+                    level = i - 1;
+                    break;
+                }
+            }
+            if (level < 0) {
+                lerr(lo, s->line, s->col, "E303", "未找到标签 `%s` 对应的循环", s->u.jump.label);
+                break;
+            }
+        } else {
+            if (lo->nloops == 0) {
+                lerr(lo, s->line, s->col, "E303", "%s 出现在循环外",
+                     s->kind == AS_BREAK ? "break" : "continue");
+                break;
+            }
+            level = lo->nloops - 1;
         }
-        emit_jmp_pending(lo, &lo->pl_brk[lo->nloops - 1]);
+        emit_jmp_pending(lo, s->kind == AS_BREAK ? &lo->pl_brk[level] : &lo->pl_cont[level]);
         break;
-    case AS_CONTINUE:
-        if (lo->nloops == 0) {
-            lerr(lo, s->line, s->col, "E303", "continue 出现在循环外");
-            break;
-        }
-        emit_jmp_pending(lo, &lo->pl_cont[lo->nloops - 1]);
-        break;
+    }
     case AS_RETURN: {
         uint8_t vt = ATY_UNKNOWN;
         int32_t v = -1;

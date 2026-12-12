@@ -42,7 +42,9 @@ gtc targets | doctor | help | --version       environment and target info
   and enums; default return type is `i64`.
 - Variables: `x := v`, `let [mut] x [: T] = v`, `const K = v`, bare assignment auto-declares,
   compound assignment and `++/--`.
-- Control flow: `if/elif/else`, `while`, `loop [N]`, `for i in a..b`, `break`, `continue`, `return`.
+- Control flow: `if/elif/else`, `while`, `do { } while cond`, `loop [N]`, `for i in a..b` with
+  `else` (runs only on normal completion), labeled `for`/`while` with `break/continue label`,
+  `break`, `continue`, `return`.
 - Expressions: integer literals (dec/hex/bin/oct, `_` separators), string literals (UTF-8 with escapes),
   char literals, `true/false`, calls, parentheses, unary `- ! ~`, arithmetic `+ - * / // %`,
   comparisons, short-circuit `&& ||`, bitwise/shifts, ternary `a if cond else b`, and `if` expressions.

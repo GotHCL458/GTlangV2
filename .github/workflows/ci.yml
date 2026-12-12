@@ -81,6 +81,14 @@ jobs:
           ./build/gtc build tests/gt/enums.gt --target=i686-linux -o /tmp/enums32
           out="$(/tmp/enums32)"
           test "$out" = "$(printf '颜色::Green\ntrue\ntrue\n形状::Rect(3, 4)\n7\nmid\nnot circle\n1\n2\n3\nfive')"
+      - name: 控制流语法（Linux 原生输出断言）
+        run: |
+          ./build/gtc build tests/gt/controlflow.gt --target=x86_64-linux -o /tmp/cf64
+          out="$(/tmp/cf64)"
+          test "$out" = "$(printf '0\n1\n2\n0\n10\n0\n1\ndone')"
+          ./build/gtc build tests/gt/controlflow.gt --target=i686-linux -o /tmp/cf32
+          out="$(/tmp/cf32)"
+          test "$out" = "$(printf '0\n1\n2\n0\n10\n0\n1\ndone')"
       - name: C 互操作（内嵌 TCC 目标文件 + LIR，原生运行）
         run: |
           printf 'int gt_add(int a,int b){return a+b;}\n' > /tmp/gtadd.c
@@ -187,6 +195,15 @@ jobs:
           ./build/gtc.exe build tests/gt/enums.gt --target=i686-win32 -o enums32.exe
           out="$(./enums32.exe)"
           test "$out" = "$(printf '颜色::Green\ntrue\ntrue\n形状::Rect(3, 4)\n7\nmid\nnot circle\n1\n2\n3\nfive')"
+      - name: 控制流语法（PE32+/PE32 原生输出断言）
+        shell: bash
+        run: |
+          ./build/gtc.exe build tests/gt/controlflow.gt --target=x86_64-win64 -o cf64.exe
+          out="$(./cf64.exe)"
+          test "$out" = "$(printf '0\n1\n2\n0\n10\n0\n1\ndone')"
+          ./build/gtc.exe build tests/gt/controlflow.gt --target=i686-win32 -o cf32.exe
+          out="$(./cf32.exe)"
+          test "$out" = "$(printf '0\n1\n2\n0\n10\n0\n1\ndone')"
       - name: C 互操作（内嵌 TCC/COFF + LIR，原生运行）
         shell: bash
         run: |

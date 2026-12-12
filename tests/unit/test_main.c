@@ -972,6 +972,13 @@ static void test_front_check(void) {
           0);
     CHECK(gt_front_check_source("enumvariant.gt",
                                 "enum E { A, B }\nfn main() -> i64 { e := E::C\n return 0 }\n") > 0);
+    CHECK(gt_front_check_source("dowhile.gt",
+                                "fn main() -> i64 { i := 0\n do { i += 1 } while i < 3\n return i }\n") == 0);
+    CHECK(gt_front_check_source("labels.gt",
+                                "fn main() -> i64 { outer: for i in 0..2 { break outer }\n return 0 }\n") == 0);
+    CHECK(gt_front_check_source("forelse.gt",
+                                "fn main() -> i64 { for i in 0..2 { }\n else { put(1) }\n return 0 }\n") == 0);
+    CHECK(gt_front_check_source("badlabel.gt", "fn main() -> i64 { break nope\n return 0 }\n") > 0);
 }
 
 static void test_front_build(void) {

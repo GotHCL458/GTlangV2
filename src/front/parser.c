@@ -822,6 +822,29 @@ static AstStmt *parse_if_stmt(Ps *p) {
 
 static AstStmt *parse_stmt(Ps *p) {
     GtToken *t = cur(p);
+    /* 标签循环：label: for/while ... */
+    if (at(p, GT_TK_IDENT) && peek(p, 1)->kind == GT_TK_COLON &&
+        (peek(p, 2)->kind == GT_TK_FOR || peek(p, 2)->kind == GT_TK_WHILE) &&
+        peek(p, 1)->line == t->line) {
+        char *label = dup_text(t->text);
+        AstStmt *s;
+        advance(p); /* ident */
+        advance(p); /* : */
+        s = parse_stmt(p);
+        if (!s) {
+            free(label);
+            return NULL;
+        }
+        if (s->kind == AS_FOR) s->u.fors.label = label;
+        else if (s->kind == AS_WHILE) s->u.whiles.label = label;
+        else if (s->kind == AS_WHILELET) s->u.whilelet.label = label;
+        else {
+            perr(p, t, "标签只能用于 for/while 循环");
+            free(label);
+            return NULL;
+        }
+        return s;
+    }
     switch ((GtTok)t->kind) {
     case GT_TK_LET: {
         AstStmt *s = new_stmt(AS_LET, t->line, t->col);
@@ -939,9 +962,12 @@ static AstStmt *parse_stmt(Ps *p) {
             s->u.fors.nbody = blk->u.block.nbody;
             free(blk);
         }
-        if (at(p, GT_TK_ELSE)) {
-            perr_unsupported(p, "for ... else");
-            return NULL;
+        if (accept(p, GT_TK_ELSE)) {
+            AstStmt *blk = parse_block(p);
+            if (!blk) return NULL;
+            s->u.fors.else_body = blk->u.block.body;
+            s->u.fors.nelse = blk->u.block.nbody;
+            free(blk);
         }
         return s;
     }
@@ -961,14 +987,25 @@ static AstStmt *parse_stmt(Ps *p) {
         AstStmt *s = new_stmt(t->kind == GT_TK_BREAK ? AS_BREAK : AS_CONTINUE, t->line, t->col);
         advance(p);
         if (at(p, GT_TK_IDENT)) {
-            perr_unsupported(p, "带标签的 break/continue");
-            return NULL;
+            s->u.jump.label = dup_text(cur(p)->text);
+            advance(p);
         }
         return s;
     }
-    case GT_TK_DO:
-        perr_unsupported(p, "do-while 循环");
-        return NULL;
+    case GT_TK_DO: {
+        AstStmt *s = new_stmt(AS_DOWHILE, t->line, t->col);
+        advance(p);
+        {
+            AstStmt *blk = parse_block(p);
+            if (!blk) return NULL;
+            s->u.dowhile.body = blk->u.block.body;
+            s->u.dowhile.nbody = blk->u.block.nbody;
+            free(blk);
+        }
+        if (!expect(p, GT_TK_WHILE, "while")) return NULL;
+        s->u.dowhile.cond = parse_expr(p, 0);
+        return s->u.dowhile.cond ? s : NULL;
+    }
     case GT_TK_THROW:
     case GT_TK_RAISE:
         perr_unsupported(p, "异常抛出 throw/raise");
@@ -1386,6 +1423,7 @@ static void free_body(AstStmt **body, uint32_t n) {
         case AS_WHILE:
             free_expr(s->u.whiles.cond);
             free_body(s->u.whiles.body, s->u.whiles.nbody);
+            free(s->u.whiles.label);
             break;
         case AS_LOOP:
             free_expr(s->u.loops.count);
@@ -1396,6 +1434,16 @@ static void free_body(AstStmt **body, uint32_t n) {
             free_expr(s->u.fors.lo);
             free_expr(s->u.fors.hi);
             free_body(s->u.fors.body, s->u.fors.nbody);
+            free_body(s->u.fors.else_body, s->u.fors.nelse);
+            free(s->u.fors.label);
+            break;
+        case AS_DOWHILE:
+            free_body(s->u.dowhile.body, s->u.dowhile.nbody);
+            free_expr(s->u.dowhile.cond);
+            break;
+        case AS_BREAK:
+        case AS_CONTINUE:
+            free(s->u.jump.label);
             break;
         case AS_RETURN:
             free_expr(s->u.ret.value);
@@ -1413,6 +1461,7 @@ static void free_body(AstStmt **body, uint32_t n) {
             free_pat(s->u.whilelet.pat);
             free_expr(s->u.whilelet.subj);
             free_body(s->u.whilelet.body, s->u.whilelet.nbody);
+            free(s->u.whilelet.label);
             break;
         case AS_EXPR:
             free_expr(s->u.expr);

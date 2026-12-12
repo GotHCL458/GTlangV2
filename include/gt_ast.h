@@ -305,7 +305,8 @@ typedef enum AstStmtKind {
     AS_BLOCK,
     AS_EXPR,
     AS_IFLET,
-    AS_WHILELET
+    AS_WHILELET,
+    AS_DOWHILE
 } AstStmtKind;
 
 typedef struct AstStmt {
@@ -341,6 +342,7 @@ typedef struct AstStmt {
             struct AstExpr *cond;
             struct AstStmt **body;
             uint32_t nbody;
+            char *label;
         } whiles;
         struct {
             struct AstExpr *count;
@@ -352,7 +354,18 @@ typedef struct AstStmt {
             struct AstExpr *lo, *hi;
             struct AstStmt **body;
             uint32_t nbody;
+            char *label;
+            struct AstStmt **else_body;
+            uint32_t nelse;
         } fors;
+        struct {
+            struct AstStmt **body;
+            uint32_t nbody;
+            struct AstExpr *cond;
+        } dowhile;
+        struct {
+            char *label;
+        } jump;
         struct {
             struct AstExpr *value;
             uint8_t has;
@@ -375,6 +388,7 @@ typedef struct AstStmt {
             struct AstExpr *subj;
             struct AstStmt **body;
             uint32_t nbody;
+            char *label;
         } whilelet;
         struct AstExpr *expr;
     } u;

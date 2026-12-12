@@ -1,0 +1,29 @@
+// do-while、标签循环、for-else。
+fn main() -> i64 {
+    i := 0
+    do {
+        put(i)
+        i += 1
+    } while i < 3
+
+    outer: for a in 0..3 {
+        for b in 0..3 {
+            if b == 1 { continue outer }
+            if a == 2 { break outer }
+            put(a * 10 + b)
+        }
+    }
+
+    for x in 0..3 {
+        if x == 1 { break }
+    } else {
+        put("no break")
+    }
+
+    for y in 0..2 {
+        put(y)
+    } else {
+        put("done")
+    }
+    return 0
+}

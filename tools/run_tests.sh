@@ -61,6 +61,17 @@ if [[ "$enums_out" != "$enums_expect" ]]; then
 fi
 rm -f "./build/enums_demo${EXE}"
 
+echo "[test] frontend control flow (do-while / labels / for-else)"
+"./build/gtc${EXE}" build tests/gt/controlflow.gt -o "./build/cf_demo${EXE}"
+cf_out="$("./build/cf_demo${EXE}")"
+cf_expect="$(printf '0\n1\n2\n0\n10\n0\n1\ndone')"
+if [[ "$cf_out" != "$cf_expect" ]]; then
+  echo "[test] FAIL: controlflow 输出不匹配" >&2
+  printf '%s\n' "$cf_out" >&2
+  exit 1
+fi
+rm -f "./build/cf_demo${EXE}"
+
 echo "[test] embedded tcc assertion"
 if [[ -f vendor/tinycc/libtcc.a ]]; then
   grep -q "TinyCC" <<<"$doctor_out" || { echo "[test] FAIL: embedded tcc expected but not reported" >&2; exit 1; }
