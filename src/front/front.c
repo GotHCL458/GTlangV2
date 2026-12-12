@@ -315,14 +315,14 @@ static void imp_handle_line(ImpCtx *c, const char *name, const char *line, const
             }
         }
     } else {
-        while (*p && *p != ' ' && *p != '\t') {
+        while (*p && *p != ' ' && *p != '\t' && *p != '\r') {
             if (*p == '.') {
                 p++;
                 continue;
             }
             if (nsegs < 16) {
                 size_t k = 0;
-                while (*p && *p != '.' && *p != ' ' && *p != '\t' && k + 1 < sizeof(segs[0])) {
+                while (*p && *p != '.' && *p != ' ' && *p != '\t' && *p != '\r' && k + 1 < sizeof(segs[0])) {
                     segs[nsegs][k++] = *p++;
                 }
                 segs[nsegs][k] = '\0';
@@ -424,7 +424,10 @@ static char *imp_process(ImpCtx *c, const char *name, const char *src, const cha
     while (line && *line) {
         char *nl = strchr(line, '\n');
         char *trim;
-        if (nl) *nl = '\0';
+        if (nl) {
+            if (nl > line && nl[-1] == '\r') nl[-1] = '\0';
+            *nl = '\0';
+        }
         trim = line;
         while (*trim == ' ' || *trim == '\t') trim++;
         if (strncmp(trim, "import", 6) == 0 && (trim[6] == ' ' || trim[6] == '\t')) {
