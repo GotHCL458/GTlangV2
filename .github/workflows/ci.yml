@@ -212,7 +212,7 @@ jobs:
           ./build/gtc.exe build tests/gt/controlflow.gt --target=i686-win32 -o cf32.exe
           out="$(./cf32.exe)"
           test "$out" = "$(printf '0\n1\n2\n0\n10\n0\n1\ndone')"
-      - name: 浮点（PE32+ 原生输出断言，32 位目标明确拒绝）
+      - name: 浮点（PE32+/PE32 原生输出断言）
         shell: bash
         run: |
           ./build/gtc.exe build tests/gt/floats.gt --target=x86_64-win64 -o floats64.exe
