@@ -1,0 +1,38 @@
+// 元组：字面量、数字字段、解构、多重赋值、返回值
+fn 交换对(a: i64, b: i64) -> (i64, i64) {
+    (b, a)
+}
+
+fn 统计(xs: i64) -> (i64, i64, i64) {
+    (xs, xs * 2, xs + 1)
+}
+
+fn main() {
+    t := (1, "a")
+    put(t.0)
+    put(t.1)
+
+    let (a, b) = (10, 20)
+    put(a)
+    put(b)
+
+    let mut (x, y) = (3, 4)
+    x, y = y, x
+    put(x)
+    put(y)
+
+    p, q = 交换对(7, 9)
+    put(p)
+    put(q)
+
+    s, d, e = 统计(5)
+    put(s)
+    put(d)
+    put(e)
+
+    put((1, 2))
+    put((true, 3.5, "z"))
+
+    let (i, j) = 交换对(100, 200)
+    put(i - j)
+}

@@ -141,6 +141,22 @@ static AstExpr *parse_expr(Ps *p, int min_prec);
 static AstExpr *parse_unary(Ps *p);
 
 /* 解析类型：内建类型返回 AstType；未知标识符按结构体名保留到 tyname，降级期再解析 */
+static AstType parse_type(Ps *p, char **out_name);
+
+static const char *ast_ty_text(AstType t) {
+    switch (t) {
+    case ATY_I64: return "i64";
+    case ATY_BOOL: return "bool";
+    case ATY_STR: return "str";
+    case ATY_F64: return "f64";
+    case ATY_F32: return "f32";
+    case ATY_VOID: return "void";
+    default: return "?";
+    }
+}
+
+/* 解析类型：内建类型返回 AstType；未知标识符按结构体名保留到 tyname，降级期再解析。
+ * 元组类型 (T1, T2, ...) 归一化为名字串 "(T1,T2,...)"，由降级期合成元组表项。 */
 static AstType parse_type(Ps *p, char **out_name) {
     GtToken *t = cur(p);
     if (out_name) *out_name = NULL;
@@ -149,7 +165,39 @@ static AstType parse_type(Ps *p, char **out_name) {
         perr_unsupported(p, "借用类型 &T");
         return ATY_OTHER;
     }
-    if (at(p, GT_TK_LBRACKET) || at(p, GT_TK_LPAREN) || at(p, GT_TK_PIPE) || at(p, GT_TK_QUESTION)) {
+    if (at(p, GT_TK_LPAREN)) {
+        char buf[512];
+        size_t len = 0;
+        advance(p);
+        buf[len++] = '(';
+        for (;;) {
+            char *sub = NULL;
+            AstType st = parse_type(p, &sub);
+            const char *nm;
+            if (p->failed) {
+                free(sub);
+                return ATY_OTHER;
+            }
+            nm = sub ? sub : ast_ty_text(st);
+            if (len + strlen(nm) + 3 >= sizeof(buf)) {
+                free(sub);
+                perr(p, cur(p), "元组类型过长");
+                return ATY_OTHER;
+            }
+            if (len > 1) buf[len++] = ',';
+            memcpy(buf + len, nm, strlen(nm));
+            len += strlen(nm);
+            free(sub);
+            if (accept(p, GT_TK_COMMA)) continue;
+            break;
+        }
+        if (!expect(p, GT_TK_RPAREN, ")")) return ATY_OTHER;
+        buf[len++] = ')';
+        buf[len] = '\0';
+        if (out_name) *out_name = dup_text(buf);
+        return ATY_OTHER;
+    }
+    if (at(p, GT_TK_LBRACKET) || at(p, GT_TK_PIPE) || at(p, GT_TK_QUESTION)) {
         perr_unsupported(p, "复合类型");
         return ATY_OTHER;
     }
@@ -506,6 +554,7 @@ static AstExpr *parse_primary(Ps *p) {
     }
     case GT_TK_LPAREN: {
         AstExpr *e;
+        GtToken *lp = t;
         advance(p);
         if (at(p, GT_TK_RPAREN)) {
             perr_unsupported(p, "空元组 ()");
@@ -514,8 +563,31 @@ static AstExpr *parse_primary(Ps *p) {
         e = parse_expr(p, 0);
         if (!e) return NULL;
         if (at(p, GT_TK_COMMA)) {
-            perr_unsupported(p, "元组表达式");
-            return NULL;
+            AstExpr *tup = new_expr(AX_TUPLE, lp->line, lp->col);
+            tup->u.tup.elems = (AstExpr **)gt_xrealloc(tup->u.tup.elems, sizeof(AstExpr *));
+            tup->u.tup.elems[tup->u.tup.n++] = e;
+            while (accept(p, GT_TK_COMMA)) {
+                AstExpr *nx;
+                if (at(p, GT_TK_RPAREN)) break;
+                nx = parse_expr(p, 0);
+                if (!nx) {
+                    free_expr(tup);
+                    return NULL;
+                }
+                tup->u.tup.elems =
+                    (AstExpr **)gt_xrealloc(tup->u.tup.elems, sizeof(AstExpr *) * (tup->u.tup.n + 1));
+                tup->u.tup.elems[tup->u.tup.n++] = nx;
+            }
+            if (!expect(p, GT_TK_RPAREN, ")")) {
+                free_expr(tup);
+                return NULL;
+            }
+            if (tup->u.tup.n < 2) {
+                perr(p, lp, "元组至少需要两个元素");
+                free_expr(tup);
+                return NULL;
+            }
+            return tup;
         }
         if (!expect(p, GT_TK_RPAREN, ")")) return NULL;
         return e;
@@ -841,6 +913,16 @@ static AstExpr *parse_postfix(Ps *p) {
         if (t->kind == GT_TK_DOT) {
             GtToken *dot = advance(p);
             AstExpr *f;
+            if (at(p, GT_TK_INT)) {
+                char nm[32];
+                snprintf(nm, sizeof(nm), "_%lld", (long long)cur(p)->ival);
+                f = new_expr(AX_FIELD, dot->line, dot->col);
+                f->u.field.base = e;
+                f->u.field.name = dup_text(nm);
+                advance(p);
+                e = f;
+                continue;
+            }
             if (!at(p, GT_TK_IDENT)) {
                 perr(p, cur(p), "字段访问期望字段名，实际是 %s", gt_tok_name((GtTok)cur(p)->kind));
                 return NULL;
@@ -1070,8 +1152,30 @@ static AstStmt *parse_stmt(Ps *p) {
         advance(p);
         s->u.let.mut = accept(p, GT_TK_MUT) ? 1 : 0;
         if (at(p, GT_TK_LPAREN)) {
-            perr_unsupported(p, "元组解构 let (a, b) = ...");
-            return NULL;
+            AstStmt *ts = new_stmt(AS_LETTUP, t->line, t->col);
+            ts->u.lettup.mut = s->u.let.mut;
+            free(s);
+            advance(p);
+            for (;;) {
+                if (!at(p, GT_TK_IDENT)) {
+                    perr(p, cur(p), "元组解构期望变量名，实际是 %s", gt_tok_name((GtTok)cur(p)->kind));
+                    return NULL;
+                }
+                ts->u.lettup.names = (char **)gt_xrealloc(ts->u.lettup.names,
+                                                          sizeof(char *) * (ts->u.lettup.nnames + 1));
+                ts->u.lettup.names[ts->u.lettup.nnames++] = dup_text(cur(p)->text);
+                advance(p);
+                if (accept(p, GT_TK_COMMA)) continue;
+                break;
+            }
+            if (!expect(p, GT_TK_RPAREN, ")")) return NULL;
+            if (ts->u.lettup.nnames < 2) {
+                perr(p, t, "元组解构至少需要两个名字");
+                return NULL;
+            }
+            if (!expect(p, GT_TK_ASSIGN, "=")) return NULL;
+            ts->u.lettup.init = parse_expr(p, 0);
+            return ts->u.lettup.init ? ts : NULL;
         }
         if (!at(p, GT_TK_IDENT)) {
             perr(p, cur(p), "期望变量名，实际是 %s", gt_tok_name((GtTok)cur(p)->kind));
@@ -1255,6 +1359,31 @@ static AstStmt *parse_stmt(Ps *p) {
         advance(p);
         s->u.let.init = parse_expr(p, 0);
         return s->u.let.init ? s : NULL;
+    }
+    /* 多重赋值 a, b = b, a（左侧只能是多个标识符） */
+    if (at(p, GT_TK_IDENT) && peek(p, 1)->kind == GT_TK_COMMA) {
+        uint32_t k = 0;
+        while (peek(p, k)->kind == GT_TK_IDENT && peek(p, k + 1)->kind == GT_TK_COMMA) k += 2;
+        if (k > 0 && peek(p, k)->kind == GT_TK_IDENT && peek(p, k + 1)->kind == GT_TK_ASSIGN) {
+            AstStmt *s = new_stmt(AS_MULTI, t->line, t->col);
+            for (;;) {
+                s->u.multi.names =
+                    (char **)gt_xrealloc(s->u.multi.names, sizeof(char *) * (s->u.multi.nnames + 1));
+                s->u.multi.names[s->u.multi.nnames++] = dup_text(cur(p)->text);
+                advance(p);
+                if (!accept(p, GT_TK_COMMA)) break;
+            }
+            if (!expect(p, GT_TK_ASSIGN, "=")) return NULL;
+            for (;;) {
+                AstExpr *v = parse_expr(p, 0);
+                if (!v) return NULL;
+                s->u.multi.vals =
+                    (AstExpr **)gt_xrealloc(s->u.multi.vals, sizeof(AstExpr *) * (s->u.multi.nvals + 1));
+                s->u.multi.vals[s->u.multi.nvals++] = v;
+                if (!accept(p, GT_TK_COMMA)) break;
+            }
+            return s;
+        }
     }
     {
         AstExpr *e = parse_expr(p, 0);
@@ -1682,6 +1811,21 @@ static void free_body(AstStmt **body, uint32_t n) {
             free_body(s->u.whilelet.body, s->u.whilelet.nbody);
             free(s->u.whilelet.label);
             break;
+        case AS_LETTUP: {
+            uint32_t k;
+            for (k = 0; k < s->u.lettup.nnames; k++) free(s->u.lettup.names[k]);
+            free(s->u.lettup.names);
+            free_expr(s->u.lettup.init);
+            break;
+        }
+        case AS_MULTI: {
+            uint32_t k;
+            for (k = 0; k < s->u.multi.nnames; k++) free(s->u.multi.names[k]);
+            free(s->u.multi.names);
+            for (k = 0; k < s->u.multi.nvals; k++) free_expr(s->u.multi.vals[k]);
+            free(s->u.multi.vals);
+            break;
+        }
         case AS_EXPR:
             free_expr(s->u.expr);
             break;
@@ -1803,6 +1947,13 @@ static void free_expr(AstExpr *e) {
                 if (!a->shared_body) free_body(a->body, a->nbody);
             }
             free(e->u.match.arms);
+        }
+        break;
+    case AX_TUPLE:
+        {
+            uint32_t i;
+            for (i = 0; i < e->u.tup.n; i++) free_expr(e->u.tup.elems[i]);
+            free(e->u.tup.elems);
         }
         break;
     default:

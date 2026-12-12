@@ -138,11 +138,15 @@ typedef enum AstType {
     ATY_OTHER
 } AstType;
 
-/* 聚合类型编码：解析期以类型名保存，降级期解析为表序号编码 */
+/* 聚合类型编码：解析期以类型名保存，降级期解析为表序号编码。
+ * 单字节空间划分：0..63 内建/未知，64..95 结构体，96..159 枚举，160..255 元组。 */
 #define ATY_STRUCT_BASE 64
-#define ATY_ENUM_BASE 128
+#define ATY_ENUM_BASE 96
+#define ATY_TUPLE_BASE 160
 #define ATY_IS_STRUCT(t) ((uint8_t)(t) >= ATY_STRUCT_BASE && (uint8_t)(t) < ATY_ENUM_BASE)
-#define ATY_IS_ENUM(t) ((uint8_t)(t) >= ATY_ENUM_BASE)
+#define ATY_IS_ENUM(t) ((uint8_t)(t) >= ATY_ENUM_BASE && (uint8_t)(t) < ATY_TUPLE_BASE)
+#define ATY_IS_TUPLE(t) ((uint8_t)(t) >= ATY_TUPLE_BASE)
+#define ATY_IS_AGG(t) (ATY_IS_STRUCT(t) || ATY_IS_ENUM(t) || ATY_IS_TUPLE(t))
 
 /* ---------------- 表达式 ---------------- */
 
@@ -162,6 +166,7 @@ typedef enum AstExprKind {
     AX_FLOAT,
     AX_INDEX,
     AX_SLICE,
+    AX_TUPLE,
     AX_ERROR
 } AstExprKind;
 
@@ -303,6 +308,10 @@ typedef struct AstExpr {
             struct AstExpr *lo;
             struct AstExpr *hi;
         } slice;
+        struct {
+            struct AstExpr **elems;
+            uint32_t n;
+        } tup;
     } u;
 } AstExpr;
 
@@ -323,7 +332,9 @@ typedef enum AstStmtKind {
     AS_EXPR,
     AS_IFLET,
     AS_WHILELET,
-    AS_DOWHILE
+    AS_DOWHILE,
+    AS_LETTUP,
+    AS_MULTI
 } AstStmtKind;
 
 typedef struct AstStmt {
@@ -407,6 +418,18 @@ typedef struct AstStmt {
             uint32_t nbody;
             char *label;
         } whilelet;
+        struct {
+            char **names;
+            uint32_t nnames;
+            uint8_t mut;
+            struct AstExpr *init;
+        } lettup;
+        struct {
+            char **names;
+            uint32_t nnames;
+            struct AstExpr **vals;
+            uint32_t nvals;
+        } multi;
         struct AstExpr *expr;
     } u;
 } AstStmt;

@@ -119,6 +119,17 @@ if [[ "$strings_out" != "$strings_expect" ]]; then
 fi
 rm -f "./build/strings_demo${EXE}"
 
+echo "[test] frontend tuples (literal / field / destructure / multi-assign / return)"
+"./build/gtc${EXE}" build tests/gt/tuples.gt -o "./build/tuples_demo${EXE}"
+tuples_out="$("./build/tuples_demo${EXE}")"
+tuples_expect="$(printf '1\na\n10\n20\n4\n3\n9\n7\n5\n10\n6\n(1, 2)\n(true, 3.5, z)\n100')"
+if [[ "$tuples_out" != "$tuples_expect" ]]; then
+  echo "[test] FAIL: tuples 输出不匹配" >&2
+  printf '%s\n' "$tuples_out" >&2
+  exit 1
+fi
+rm -f "./build/tuples_demo${EXE}"
+
 echo "[test] embedded tcc assertion"
 if [[ -f vendor/tinycc/libtcc.a ]]; then
   grep -q "TinyCC" <<<"$doctor_out" || { echo "[test] FAIL: embedded tcc expected but not reported" >&2; exit 1; }

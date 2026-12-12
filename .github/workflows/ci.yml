@@ -105,6 +105,13 @@ jobs:
           test "$out" = "$expect"
           ./build/gtc build tests/gt/strings.gt --target=i686-linux -o /tmp/str32
           test "$(/tmp/str32)" = "$expect"
+      - name: 元组（Linux 原生输出断言）
+        run: |
+          expect="$(printf '1\na\n10\n20\n4\n3\n9\n7\n5\n10\n6\n(1, 2)\n(true, 3.5, z)\n100')"
+          ./build/gtc build tests/gt/tuples.gt --target=x86_64-linux -o /tmp/tup64
+          test "$(/tmp/tup64)" = "$expect"
+          ./build/gtc build tests/gt/tuples.gt --target=i686-linux -o /tmp/tup32
+          test "$(/tmp/tup32)" = "$expect"
       - name: C 互操作（内嵌 TCC 目标文件 + LIR，原生运行）
         run: |
           printf 'int gt_add(int a,int b){return a+b;}\n' > /tmp/gtadd.c
@@ -238,6 +245,14 @@ jobs:
           test "$out" = "$expect"
           ./build/gtc.exe build tests/gt/strings.gt --target=i686-win32 -o str32.exe
           test "$(./str32.exe)" = "$expect"
+      - name: 元组（PE32+/PE32 原生输出断言）
+        shell: bash
+        run: |
+          expect="$(printf '1\na\n10\n20\n4\n3\n9\n7\n5\n10\n6\n(1, 2)\n(true, 3.5, z)\n100')"
+          ./build/gtc.exe build tests/gt/tuples.gt --target=x86_64-win64 -o tup64.exe
+          test "$(./tup64.exe)" = "$expect"
+          ./build/gtc.exe build tests/gt/tuples.gt --target=i686-win32 -o tup32.exe
+          test "$(./tup32.exe)" = "$expect"
       - name: C 互操作（内嵌 TCC/COFF + LIR，原生运行）
         shell: bash
         run: |

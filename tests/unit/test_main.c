@@ -993,6 +993,16 @@ static void test_front_check(void) {
     CHECK(gt_front_check_source("interp.gt",
                                 "fn main() -> i64 { n := 2\n put(\"x=${n + 1}, $n\")\n return 0 }\n") == 0);
     CHECK(gt_front_check_source("rawstr.gt", "fn main() -> i64 { put(r\"a\\n$b\")\n return 0 }\n") == 0);
+    CHECK(gt_front_check_source("tuple.gt",
+                                "fn main() -> i64 { t := (1, \"a\")\n put(t.0)\n put(t.1)\n"
+                                " let (a, b) = (2, 3)\n put(a + b)\n return 0 }\n") == 0);
+    CHECK(gt_front_check_source("tupleswap.gt",
+                                "fn main() -> i64 { x := 1\n y := 2\n x, y = y, x\n return x }\n") == 0);
+    CHECK(gt_front_check_source("tupleret.gt",
+                                "fn f(a: i64) -> (i64, i64) { (a, a + 1) }\n"
+                                "fn main() -> i64 { p, q = f(4)\n return p + q }\n") == 0);
+    CHECK(gt_front_check_source("tuplebad.gt",
+                                "fn main() -> i64 { let (a, b) = 1\n return 0 }\n") > 0);
 }
 
 static void test_front_build(void) {
