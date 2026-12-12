@@ -107,7 +107,7 @@ bool gt_ir_verify(const GtFunc *f, GtVerifyError *err) {
             if (!ok) break;
 
             if ((GtOp)ins->op == GT_OP_SAFEPOINT) saw_sp = true;
-            if ((GtOp)ins->op == GT_OP_CALL && !saw_sp) {
+            if (((GtOp)ins->op == GT_OP_CALL || (GtOp)ins->op == GT_OP_CALLI) && !saw_sp) {
                 set_err(err, GT_VERIFY_CALL_WITHOUT_SAFEPOINT, bi, (uint32_t)cur, "call 之前缺少 safepoint");
                 ok = false;
                 break;

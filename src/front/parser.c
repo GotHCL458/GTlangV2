@@ -112,6 +112,7 @@ static void free_expr(AstExpr *e);
 static void free_pat(AstPattern *p);
 static AstStmt *parse_if_stmt(Ps *p);
 static AstFunc *parse_fn(Ps *p);
+static AstExpr *parse_closure(Ps *p, const char *single_name);
 
 static void push_stmt(AstStmt ***arr, uint32_t *n, AstStmt *s) {
     *arr = (AstStmt **)gt_xrealloc(*arr, sizeof(AstStmt *) * (*n + 1));
@@ -206,6 +207,23 @@ static AstType parse_type(Ps *p, char **out_name) {
     GtToken *t = cur(p);
     if (out_name) *out_name = NULL;
     if (accept(p, GT_TK_BANG)) return ATY_VOID;
+    if (accept(p, GT_TK_FN)) {
+        if (out_name) *out_name = dup_text("fn");
+        return ATY_OTHER;
+    }
+    if (at(p, GT_TK_PIPE)) {
+        /* 闭包类型注解 |T1, T2| -> R：参数/返回类型仅作占位 */
+        advance(p);
+        while (!at(p, GT_TK_PIPE) && !at(p, GT_TK_EOF)) advance(p);
+        accept(p, GT_TK_PIPE);
+        if (accept(p, GT_TK_ARROW)) {
+            char *sub = NULL;
+            parse_type(p, &sub);
+            free(sub);
+        }
+        if (out_name) *out_name = dup_text("fn");
+        return ATY_OTHER;
+    }
     if (at(p, GT_TK_AMP)) {
         perr_unsupported(p, "借用类型 &T");
         return ATY_OTHER;
@@ -777,8 +795,7 @@ static AstExpr *parse_primary(Ps *p) {
     }
     case GT_TK_PIPE:
     case GT_TK_OROR:
-        perr_unsupported(p, "闭包");
-        return NULL;
+        return parse_closure(p, NULL);
     default:
         perr(p, t, "期望表达式，实际是 %s", gt_tok_name((GtTok)t->kind));
         return NULL;
@@ -1021,6 +1038,113 @@ static AstExpr *parse_match_expr(Ps *p) {
     return e;
 }
 
+/* 闭包：|a, b| 表达式 / |a: T| -> R { ... } / || expr / x => expr */
+static uint32_t g_closure_seq;
+
+static AstStmt *new_stmt(uint8_t kind, uint16_t line, uint16_t col);
+static void push_stmt(AstStmt ***arr, uint32_t *n, AstStmt *s);
+
+static AstExpr *parse_closure(Ps *p, const char *single_name) {
+    GtToken *t = cur(p);
+    AstExpr *e = new_expr(AX_CLOSURE, t->line, t->col);
+    AstFunc *f = (AstFunc *)gt_xcalloc(1, sizeof(AstFunc));
+    char nm[48];
+    snprintf(nm, sizeof(nm), "closure_%u", ++g_closure_seq);
+    f->name = dup_text(nm);
+    f->line = t->line;
+    f->is_closure = 1;
+    {
+        AstParam env;
+        memset(&env, 0, sizeof(env));
+        env.name = dup_text("__env");
+        env.has_ty = 1;
+        env.ty = ATY_I64;
+        env.line = t->line;
+        /* env 放在参数表末尾：命名函数作函数值调用时多出的实参在 ABI 上无害 */
+        f->params = (AstParam *)gt_xmalloc(sizeof(AstParam));
+        f->params[0] = env;
+        f->nparams = 1;
+    }
+    if (single_name) {
+        /* x => expr：单参数箭头函数 */
+        AstParam prm;
+        memset(&prm, 0, sizeof(prm));
+        prm.name = dup_text(single_name);
+        prm.line = t->line;
+        f->params[0] = prm;
+        f->params = (AstParam *)gt_xrealloc(f->params, sizeof(AstParam) * 2);
+        f->nparams = 2;
+        {
+            AstParam env;
+            memset(&env, 0, sizeof(env));
+            env.name = dup_text("__env");
+            env.has_ty = 1;
+            env.ty = ATY_I64;
+            env.line = t->line;
+            f->params[1] = env;
+        }
+        advance(p); /* => */
+    } else if (at(p, GT_TK_OROR)) {
+        advance(p);
+    } else {
+        advance(p); /* | */
+        f->nparams = 0;
+        while (!at(p, GT_TK_PIPE) && !at(p, GT_TK_EOF)) {
+            AstParam prm;
+            memset(&prm, 0, sizeof(prm));
+            if (!at(p, GT_TK_IDENT)) {
+                perr(p, cur(p), "闭包参数期望名字，实际是 %s", gt_tok_name((GtTok)cur(p)->kind));
+                return NULL;
+            }
+            prm.name = dup_text(cur(p)->text);
+            prm.line = cur(p)->line;
+            advance(p);
+            if (accept(p, GT_TK_COLON)) {
+                prm.ty = parse_type(p, &prm.tyname);
+                prm.has_ty = 1;
+                if (p->failed) return NULL;
+            }
+            f->params = (AstParam *)gt_xrealloc(f->params, sizeof(AstParam) * (f->nparams + 1));
+            f->params[f->nparams++] = prm;
+            if (!accept(p, GT_TK_COMMA)) break;
+        }
+        if (!expect(p, GT_TK_PIPE, "|")) return NULL;
+        {
+            AstParam env;
+            memset(&env, 0, sizeof(env));
+            env.name = dup_text("__env");
+            env.has_ty = 1;
+            env.ty = ATY_I64;
+            env.line = t->line;
+            f->params = (AstParam *)gt_xrealloc(f->params, sizeof(AstParam) * (f->nparams + 1));
+            f->params[f->nparams++] = env;
+        }
+    }
+    if (accept(p, GT_TK_ARROW)) {
+        f->ret_ty = parse_type(p, &f->ret_tyname);
+        f->has_ret = 1;
+        if (p->failed) return NULL;
+    }
+    if (at(p, GT_TK_LBRACE)) {
+        AstStmt *blk = parse_block(p);
+        if (!blk) return NULL;
+        f->body = blk->u.block.body;
+        f->nbody = blk->u.block.nbody;
+        free(blk);
+    } else {
+        AstExpr *ex = parse_expr(p, 0);
+        AstStmt *st;
+        if (!ex) return NULL;
+        st = new_stmt(AS_EXPR, ex->line, ex->col);
+        st->u.expr = ex;
+        f->body = (AstStmt **)gt_xmalloc(sizeof(AstStmt *));
+        f->body[0] = st;
+        f->nbody = 1;
+    }
+    e->u.clos = f;
+    return e;
+}
+
 static AstExpr *parse_postfix(Ps *p) {
     AstExpr *e = parse_primary(p);
     if (!e) return NULL;
@@ -1142,10 +1266,7 @@ static AstExpr *parse_postfix(Ps *p) {
             e = ev;
             continue;
         }
-        if (t->kind == GT_TK_FATARROW) {
-            perr_unsupported(p, "=> 表达式");
-            return NULL;
-        }
+        if (t->kind == GT_TK_FATARROW) break;
         break;
     }
     return e;
@@ -1214,6 +1335,12 @@ static AstExpr *parse_expr(Ps *p, int min_prec) {
             }
             lhs = call;
         }
+    }
+    /* x => expr：单参数箭头函数 */
+    if (at(p, GT_TK_FATARROW) && min_prec == 0 && lhs->kind == AX_IDENT) {
+        char *nm = dup_text(lhs->u.ident.name);
+        free_expr(lhs);
+        return parse_closure(p, nm);
     }
     if (min_prec == 0 && !p->no_cond_if && at(p, GT_TK_IF) && !cur(p)->starts_line) {
         GtToken *kw = advance(p);
@@ -2368,6 +2495,25 @@ static void free_expr(AstExpr *e) {
         break;
     case AX_TRYPROP:
         free_expr(e->u.tryp.sub);
+        break;
+    case AX_CLOSURE:
+        {
+            AstFunc *f = e->u.clos;
+            uint32_t k;
+            if (!f) break;
+            free(f->name);
+            free(f->ret_tyname);
+            for (k = 0; k < f->nparams; k++) {
+                free(f->params[k].name);
+                free(f->params[k].tyname);
+            }
+            free(f->params);
+            free_body(f->body, f->nbody);
+            for (k = 0; k < f->ncap; k++) free(f->capnames[k]);
+            free(f->capnames);
+            free(f->capty);
+            free(f);
+        }
         break;
     default:
         break;

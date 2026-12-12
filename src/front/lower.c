@@ -178,6 +178,51 @@ static uint8_t map_val_ty(uint8_t t) {
     return ATY_UNKNOWN;
 }
 
+/* kind 4 = 闭包类型：etys[0]=参数个数，etys[1]=返回类型（可未知） */
+static uint8_t ensure_agg_ty(uint8_t kind, const uint8_t *etys, uint32_t n);
+
+static bool is_closure_ty(uint8_t t) {
+    TupleDef *td = tuple_def_of_ty(t);
+    return td && td->kind == 4;
+}
+
+static uint8_t closure_nparams(uint8_t t) {
+    TupleDef *td = tuple_def_of_ty(t);
+    return td && td->kind == 4 && td->n >= 1 ? td->etys[0] : 0;
+}
+
+static uint8_t closure_ret_ty(uint8_t t) {
+    TupleDef *td = tuple_def_of_ty(t);
+    return td && td->kind == 4 && td->n >= 2 ? td->etys[1] : ATY_UNKNOWN;
+}
+
+static bool closure_compat(uint8_t a, uint8_t b) { return is_closure_ty(a) && is_closure_ty(b); }
+
+static uint8_t make_closure_ty(uint32_t nparams, uint8_t ret) {
+    uint8_t et[2];
+    et[0] = (uint8_t)nparams;
+    et[1] = ret;
+    return ensure_agg_ty(4, et, 2);
+}
+
+/* 待降级的闭包函数（创建点入队，主函数之后统一降级） */
+static AstFunc **g_closures;
+static uint32_t g_nclos, g_capclos;
+
+static void reset_closures(void) {
+    free(g_closures);
+    g_closures = NULL;
+    g_nclos = g_capclos = 0;
+}
+
+static void queue_closure(AstFunc *f) {
+    if (g_nclos == g_capclos) {
+        g_capclos = g_capclos ? g_capclos * 2 : 4;
+        g_closures = (AstFunc **)gt_xrealloc(g_closures, sizeof(AstFunc *) * g_capclos);
+    }
+    g_closures[g_nclos++] = f;
+}
+
 static void ty_name_into(Lo *lo, uint8_t t, char *buf, size_t cap);
 
 /* 名称环形缓冲：同一格式串里多次调用 ty_name 也不会互相覆盖 */
@@ -210,6 +255,10 @@ static void ty_name_into(Lo *lo, uint8_t t, char *buf, size_t cap) {
         char close = ')';
         if (!td) {
             snprintf(buf, cap, "%s", "<聚合>");
+            return;
+        }
+        if (td->kind == 4) {
+            snprintf(buf, cap, "fn");
             return;
         }
         if (td->kind == 1) {
@@ -517,6 +566,7 @@ static uint8_t resolve_type(Lo *lo, uint8_t ty, const char *name, uint16_t line,
     int idx;
     if (ty == ATY_F64 || ty == ATY_F32) g_used_floats = 1;
     if (!name) return ty;
+    if (strcmp(name, "fn") == 0) return make_closure_ty(0, ATY_UNKNOWN);
     if (name[0] == '(') return resolve_tuple_name(lo, name, line, col);
     if (strcmp(name, "Result") == 0 || strncmp(name, "Result[", 7) == 0) {
         idx = find_enum_idx(lo, "Result");
@@ -672,6 +722,277 @@ static void emit_ret_value(Lo *lo, int32_t v, uint8_t ty) {
         emit(lo, GT_OP_STORE, st, 2);
     }
     emit_ret(lo, buf);
+}
+
+/* ---------------- 闭包 ----------------
+ * 闭包值 = 堆块句柄：slot0 = 函数指针，slot1.. = 按值捕获的变量快照。
+ * 被捕获的变量在闭包函数入口从 env 逐槽装载为局部变量（文档 7.3）。 */
+
+typedef struct NameSet {
+    char **v;
+    uint32_t n, cap;
+} NameSet;
+
+static Var *lookup_var(Lo *lo, const char *name);
+static int32_t call_rt1(Lo *lo, const char *sym, int32_t a);
+
+static void ns_add(NameSet *s, const char *name) {
+    uint32_t i;
+    if (!name || !name[0]) return;
+    for (i = 0; i < s->n; i++) {
+        if (strcmp(s->v[i], name) == 0) return;
+    }
+    if (s->n == s->cap) {
+        s->cap = s->cap ? s->cap * 2 : 8;
+        s->v = (char **)gt_xrealloc(s->v, sizeof(char *) * s->cap);
+    }
+    s->v[s->n++] = gt_xstrdup(name);
+}
+
+static void ns_free(NameSet *s) {
+    uint32_t i;
+    for (i = 0; i < s->n; i++) free(s->v[i]);
+    free(s->v);
+    s->v = NULL;
+    s->n = s->cap = 0;
+}
+
+static void walk_stmt_names(AstStmt *s, NameSet *out);
+static void walk_expr_names(AstExpr *e, NameSet *out);
+
+static void walk_body_names(AstStmt **body, uint32_t n, NameSet *out) {
+    uint32_t i;
+    for (i = 0; i < n; i++) walk_stmt_names(body[i], out);
+}
+
+static void walk_expr_names(AstExpr *e, NameSet *out) {
+    uint32_t i;
+    if (!e) return;
+    switch ((AstExprKind)e->kind) {
+    case AX_IDENT:
+        ns_add(out, e->u.ident.name);
+        break;
+    case AX_UNARY:
+        walk_expr_names(e->u.un.sub, out);
+        break;
+    case AX_BINARY:
+        walk_expr_names(e->u.bin.l, out);
+        walk_expr_names(e->u.bin.r, out);
+        break;
+    case AX_CALL:
+        walk_expr_names(e->u.call.callee, out);
+        for (i = 0; i < e->u.call.nargs; i++) walk_expr_names(e->u.call.args[i], out);
+        break;
+    case AX_IF:
+        for (i = 0; i < e->u.ifx.nbranch; i++) {
+            walk_expr_names(e->u.ifx.branches[i].cond, out);
+            walk_body_names(e->u.ifx.branches[i].body, e->u.ifx.branches[i].nbody, out);
+        }
+        walk_body_names(e->u.ifx.else_body, e->u.ifx.nelse, out);
+        break;
+    case AX_FIELD:
+        walk_expr_names(e->u.field.base, out);
+        break;
+    case AX_STRUCTLIT:
+        for (i = 0; i < e->u.slit.nfields; i++) walk_expr_names(e->u.slit.vals[i], out);
+        break;
+    case AX_ENUMVAL:
+        for (i = 0; i < e->u.eval.nargs; i++) walk_expr_names(e->u.eval.args[i], out);
+        break;
+    case AX_MATCH:
+        walk_expr_names(e->u.match.subj, out);
+        for (i = 0; i < e->u.match.narms; i++) {
+            walk_body_names(e->u.match.arms[i].body, e->u.match.arms[i].nbody, out);
+        }
+        break;
+    case AX_INDEX:
+        walk_expr_names(e->u.index.base, out);
+        walk_expr_names(e->u.index.index, out);
+        break;
+    case AX_SLICE:
+        walk_expr_names(e->u.slice.base, out);
+        walk_expr_names(e->u.slice.lo, out);
+        walk_expr_names(e->u.slice.hi, out);
+        break;
+    case AX_TUPLE:
+        for (i = 0; i < e->u.tup.n; i++) walk_expr_names(e->u.tup.elems[i], out);
+        break;
+    case AX_LISTLIT:
+        for (i = 0; i < e->u.list.n; i++) walk_expr_names(e->u.list.elems[i], out);
+        break;
+    case AX_COMPREH:
+        walk_expr_names(e->u.comp.expr, out);
+        walk_expr_names(e->u.comp.iter, out);
+        walk_expr_names(e->u.comp.cond, out);
+        break;
+    case AX_RANGE:
+        walk_expr_names(e->u.rng.lo, out);
+        walk_expr_names(e->u.rng.hi, out);
+        break;
+    case AX_TRYPROP:
+        walk_expr_names(e->u.tryp.sub, out);
+        break;
+    case AX_CLOSURE:
+        if (e->u.clos) walk_body_names(e->u.clos->body, e->u.clos->nbody, out);
+        break;
+    default:
+        break;
+    }
+}
+
+static void walk_stmt_names(AstStmt *s, NameSet *out) {
+    uint32_t i;
+    if (!s) return;
+    switch ((AstStmtKind)s->kind) {
+    case AS_LET:
+    case AS_CONST:
+        walk_expr_names(s->u.let.init, out);
+        break;
+    case AS_ASSIGN:
+        if (s->u.assign.index) {
+            ns_add(out, s->u.assign.name);
+            walk_expr_names(s->u.assign.index, out);
+        }
+        walk_expr_names(s->u.assign.value, out);
+        break;
+    case AS_IF:
+        walk_expr_names(s->u.ifs.cond, out);
+        walk_body_names(s->u.ifs.body, s->u.ifs.nbody, out);
+        walk_body_names(s->u.ifs.else_body, s->u.ifs.nelse, out);
+        break;
+    case AS_WHILE:
+        walk_expr_names(s->u.whiles.cond, out);
+        walk_body_names(s->u.whiles.body, s->u.whiles.nbody, out);
+        break;
+    case AS_LOOP:
+        walk_expr_names(s->u.loops.count, out);
+        walk_body_names(s->u.loops.body, s->u.loops.nbody, out);
+        break;
+    case AS_FOR:
+        walk_expr_names(s->u.fors.lo, out);
+        walk_expr_names(s->u.fors.hi, out);
+        walk_body_names(s->u.fors.body, s->u.fors.nbody, out);
+        walk_body_names(s->u.fors.else_body, s->u.fors.nelse, out);
+        break;
+    case AS_DOWHILE:
+        walk_body_names(s->u.dowhile.body, s->u.dowhile.nbody, out);
+        walk_expr_names(s->u.dowhile.cond, out);
+        break;
+    case AS_RETURN:
+        walk_expr_names(s->u.ret.value, out);
+        break;
+    case AS_BLOCK:
+        walk_body_names(s->u.block.body, s->u.block.nbody, out);
+        break;
+    case AS_IFLET:
+        walk_expr_names(s->u.iflet.subj, out);
+        walk_body_names(s->u.iflet.body, s->u.iflet.nbody, out);
+        walk_body_names(s->u.iflet.else_body, s->u.iflet.nelse, out);
+        break;
+    case AS_WHILELET:
+        walk_expr_names(s->u.whilelet.subj, out);
+        walk_body_names(s->u.whilelet.body, s->u.whilelet.nbody, out);
+        break;
+    case AS_EXPR:
+        walk_expr_names(s->u.expr, out);
+        break;
+    case AS_LETTUP:
+        walk_expr_names(s->u.lettup.init, out);
+        break;
+    case AS_MULTI:
+        for (i = 0; i < s->u.multi.nvals; i++) walk_expr_names(s->u.multi.vals[i], out);
+        break;
+    case AS_DEFER:
+        walk_expr_names(s->u.deferx, out);
+        break;
+    case AS_TRY:
+        walk_body_names(s->u.tryx.body, s->u.tryx.nbody, out);
+        walk_body_names(s->u.tryx.expt_body, s->u.tryx.nexpt, out);
+        walk_body_names(s->u.tryx.fily_body, s->u.tryx.nfily, out);
+        break;
+    case AS_THROW:
+        walk_expr_names(s->u.throwx, out);
+        break;
+    default:
+        break;
+    }
+}
+
+/* 生成函数值（顶层函数名作一等值，文档 7.4） */
+static int32_t make_fn_value(Lo *lo, const char *name, uint8_t ret_ty, uint32_t nparams, uint8_t *ty) {
+    uint32_t nbytes = new_vreg(lo);
+    int32_t h, fp;
+    GtOperand st[2];
+    GtOperand ad[2];
+    emit_move_imm(lo, nbytes, 8);
+    h = call_rt1(lo, "gt_alloc", nbytes);
+    fp = new_vreg(lo);
+    ad[0] = gt_op_vreg(fp, 8);
+    ad[1] = gt_op_sym(gt_func_intern(lo->f, name), 8);
+    emit(lo, GT_OP_ADDR, ad, 2);
+    st[0] = gt_op_mem(h, -1, 1, 0, 8);
+    st[1] = gt_op_vreg(fp, 8);
+    emit(lo, GT_OP_STORE, st, 2);
+    *ty = make_closure_ty(nparams, ret_ty);
+    return h;
+}
+
+/* 闭包字面量：捕获自由变量快照并生成堆块 */
+static int32_t lower_closure(Lo *lo, AstExpr *e, uint8_t *ty) {
+    AstFunc *f = e->u.clos;
+    NameSet set;
+    uint32_t i, ncap = 0;
+    char **capnames;
+    uint8_t *capty;
+    int32_t *capv;
+    uint32_t nbytes_v;
+    int32_t h, fp;
+    GtOperand st[2];
+    GtOperand ad[2];
+    uint8_t ret = ATY_UNKNOWN;
+
+    memset(&set, 0, sizeof(set));
+    walk_body_names(f->body, f->nbody, &set);
+    capnames = (char **)gt_xcalloc(set.n ? set.n : 1, sizeof(char *));
+    capty = (uint8_t *)gt_xcalloc(set.n ? set.n : 1, 1);
+    capv = (int32_t *)gt_xmalloc(sizeof(int32_t) * (set.n ? set.n : 1));
+    for (i = 0; i < set.n; i++) {
+        Var *v = lookup_var(lo, set.v[i]);
+        if (!v) continue;
+        if (is_multi_ty(v->ty)) {
+            lerr(lo, e->line, e->col, "E203", "闭包暂不支持捕获聚合变量 `%s`", set.v[i]);
+            continue;
+        }
+        capnames[ncap] = gt_xstrdup(set.v[i]);
+        capty[ncap] = v->ty;
+        capv[ncap] = v->vreg;
+        ncap++;
+    }
+    ns_free(&set);
+    if (f->has_ret) ret = resolve_type(lo, f->ret_ty, f->ret_tyname, f->line, 1);
+    /* 所有权转移给 AST（随 gt_ast_program_free 释放） */
+    f->capnames = capnames;
+    f->capty = capty;
+    f->ncap = ncap;
+    nbytes_v = new_vreg(lo);
+    emit_move_imm(lo, nbytes_v, (int64_t)(ncap + 1) * 8);
+    h = call_rt1(lo, "gt_alloc", nbytes_v);
+    fp = new_vreg(lo);
+    ad[0] = gt_op_vreg(fp, 8);
+    ad[1] = gt_op_sym(gt_func_intern(lo->f, f->name), 8);
+    emit(lo, GT_OP_ADDR, ad, 2);
+    st[0] = gt_op_mem(h, -1, 1, 0, 8);
+    st[1] = gt_op_vreg(fp, 8);
+    emit(lo, GT_OP_STORE, st, 2);
+    for (i = 0; i < ncap; i++) {
+        st[0] = gt_op_mem(h, -1, 1, (int32_t)((i + 1) * 8), 8);
+        st[1] = gt_op_vreg(capv[i], 8);
+        emit(lo, GT_OP_STORE, st, 2);
+    }
+    free(capv);
+    queue_closure(f);
+    *ty = make_closure_ty(f->nparams - 1, ret);
+    return h;
 }
 
 /* ---------------- 作用域 ---------------- */
@@ -1663,6 +1984,7 @@ static void print_value(Lo *lo, int32_t v, uint8_t ty) {
         call_void1(lo, "__gt_putf32", v);
     } else if (is_list_ty(ty) || is_set_ty(ty)) print_seq(lo, v, ty);
     else if (is_map_ty(ty)) print_map(lo, v, ty);
+    else if (is_closure_ty(ty)) call_void1(lo, "__gt_puts", lower_str_lit(lo, "<fn>"));
     else if (is_tuple_ty(ty)) print_tuple(lo, v, ty);
     else if (ATY_IS_STRUCT(ty)) print_struct(lo, v, ty);
     else if (ATY_IS_ENUM(ty)) print_enum(lo, v, ty);
@@ -1792,7 +2114,8 @@ static int32_t lower_print(Lo *lo, AstExpr *e, int newline, uint8_t *ty) {
     for (i = 0; i < e->u.call.nargs && i < 6; i++) {
         uint8_t at = ATY_UNKNOWN;
         int32_t v = lower_expr(lo, e->u.call.args[i], &at);
-        if (at == ATY_VOID || at == ATY_UNKNOWN) continue;
+        if (at == ATY_VOID) continue;
+        if (at == ATY_UNKNOWN) at = ATY_I64;
         if (at == ATY_I64 || at == ATY_STR || at == ATY_BOOL || at == ATY_F64 || at == ATY_F32 ||
             is_multi_ty(at) || is_list_ty(at) || is_set_ty(at) || is_map_ty(at)) {
             print_value(lo, v, at);
@@ -2056,7 +2379,8 @@ static int32_t emit_call_sig(Lo *lo, FnSig *sig, AstExpr *e, int32_t *pre_v, uin
                      ty_name(lo, want), ty_name(lo, tys[i]));
             }
             v = pack_agg(lo, v, want);
-        } else if (want != ATY_UNKNOWN && tys[i] != ATY_UNKNOWN && tys[i] != want) {
+        } else if (want != ATY_UNKNOWN && tys[i] != ATY_UNKNOWN && tys[i] != want &&
+                   !closure_compat(want, tys[i])) {
             int ok = 0;
             int32_t cv = coerce_num(lo, v, tys[i], want, &ok);
             if (ok) {
@@ -2083,6 +2407,47 @@ static int32_t emit_call_sig(Lo *lo, FnSig *sig, AstExpr *e, int32_t *pre_v, uin
         return base;
     }
     return dst;
+}
+
+/* 间接调用：h 为闭包句柄（slot0=函数指针） */
+static int32_t emit_indirect(Lo *lo, AstExpr *e, int32_t h, uint8_t ct, uint8_t *ty) {
+    uint32_t i, nargs = e->u.call.nargs;
+    GtOperand ops[8];
+    int32_t fnp, dst;
+    if (!is_closure_ty(ct) && ct != ATY_UNKNOWN) {
+        lerr(lo, e->line, e->col, "E603", "调用目标不是函数值（%s）", ty_name(lo, ct));
+    }
+    if (nargs > 4) {
+        lerr(lo, e->line, e->col, "E601", "间接调用最多支持 4 个实参");
+        nargs = 4;
+    }
+    fnp = new_vreg(lo);
+    {
+        GtOperand ld[2];
+        ld[0] = gt_op_vreg(fnp, 8);
+        ld[1] = gt_op_mem(h, -1, 1, 0, 8);
+        emit(lo, GT_OP_LOAD, ld, 2);
+    }
+    dst = new_vreg(lo);
+    ops[0] = gt_op_vreg(dst, 8);
+    ops[1] = gt_op_vreg(fnp, 8);
+    for (i = 0; i < nargs; i++) {
+        uint8_t at = ATY_UNKNOWN;
+        int32_t v = lower_expr(lo, e->u.call.args[i], &at);
+        ops[2 + i] = gt_op_vreg(v, 8);
+    }
+    /* env 作为最后一个实参：命名函数多收一个实参在 ABI 上无害 */
+    ops[2 + nargs] = gt_op_vreg(h, 8);
+    emit(lo, GT_OP_SAFEPOINT, NULL, 0);
+    emit(lo, GT_OP_CALLI, ops, 3 + nargs);
+    *ty = closure_ret_ty(ct);
+    return dst;
+}
+
+static int32_t lower_indirect(Lo *lo, AstExpr *e, uint8_t *ty) {
+    uint8_t ct = ATY_UNKNOWN;
+    int32_t h = lower_expr(lo, e->u.call.callee, &ct);
+    return emit_indirect(lo, e, h, ct, ty);
 }
 
 static int32_t lower_call(Lo *lo, AstExpr *e, uint8_t *ty) {
@@ -2384,6 +2749,11 @@ static int32_t lower_call(Lo *lo, AstExpr *e, uint8_t *ty) {
         snprintf(qname, sizeof(qname), "%s.%s", sd->name, fe->u.field.name);
         msig = find_sig(lo, qname);
         if (!msig) {
+            int fi = field_index(sd, fe->u.field.name);
+            if (fi >= 0 && is_closure_ty(sd->ftypes[fi])) {
+                /* 字段里存的是闭包：按闭包调用 */
+                return emit_indirect(lo, e, base + fi, sd->ftypes[fi], ty);
+            }
             lerr(lo, fe->line, fe->col, "E102", "结构体 `%s` 没有方法 `%s`", sd->name, fe->u.field.name);
             *ty = ATY_UNKNOWN;
             dst = new_vreg(lo);
@@ -2395,14 +2765,11 @@ static int32_t lower_call(Lo *lo, AstExpr *e, uint8_t *ty) {
         return emit_call_sig(lo, msig, e, pv, pt, 1, ty);
     }
     if (e->u.call.callee->kind != AX_IDENT) {
-        lerr(lo, e->line, e->col, "E603", "调用目标必须是函数名或方法（成员/表达式调用暂不支持）");
-        *ty = ATY_UNKNOWN;
-        dst = new_vreg(lo);
-        emit_move_imm(lo, dst, 0);
-        return dst;
+        return lower_indirect(lo, e, ty);
     }
     sig = find_sig(lo, e->u.call.callee->u.ident.name);
     if (!sig) {
+        if (lookup_var(lo, e->u.call.callee->u.ident.name)) return lower_indirect(lo, e, ty);
         lerr(lo, e->line, e->col, "E102", "未定义的函数 `%s`", e->u.call.callee->u.ident.name);
         *ty = ATY_UNKNOWN;
         dst = new_vreg(lo);
@@ -3142,6 +3509,13 @@ static int32_t lower_expr(Lo *lo, AstExpr *e, uint8_t *out_ty) {
                 return base;
             }
         }
+        if (!lookup_var(lo, e->u.ident.name)) {
+            ConstDef cd;
+            FnSig *s;
+            if (find_const(lo, e->u.ident.name, &cd)) return lower_ident_value(lo, e, out_ty);
+            s = find_sig(lo, e->u.ident.name);
+            if (s) return make_fn_value(lo, s->name, s->ret, s->nparams, out_ty);
+        }
         return lower_ident_value(lo, e, out_ty);
     case AX_STR: {
         const char *sym = str_intern(e->u.str, (uint32_t)strlen(e->u.str));
@@ -3177,6 +3551,8 @@ static int32_t lower_expr(Lo *lo, AstExpr *e, uint8_t *out_ty) {
         return lower_tuple(lo, e, out_ty);
     case AX_TRYPROP:
         return lower_tryprop(lo, e, out_ty);
+    case AX_CLOSURE:
+        return lower_closure(lo, e, out_ty);
     case AX_LISTLIT:
         return lower_list_lit(lo, e, out_ty);
     case AX_COMPREH:
@@ -3666,7 +4042,7 @@ static void assign_var_from(Lo *lo, const char *name, uint16_t line, uint16_t co
         for (i = 0; i < slots; i++) emit_move(lo, v->vreg + (int32_t)i, val + (int32_t)i);
         return;
     }
-    if (v->ty != ATY_UNKNOWN && vt != ATY_UNKNOWN && v->ty != vt) {
+    if (v->ty != ATY_UNKNOWN && vt != ATY_UNKNOWN && v->ty != vt && !closure_compat(v->ty, vt)) {
         int ok = 0;
         int32_t cv = coerce_num(lo, val, vt, v->ty, &ok);
         if (ok) {
@@ -3877,7 +4253,7 @@ static void lower_let(Lo *lo, AstStmt *s) {
                        : ATY_UNKNOWN;
     int32_t v = lower_expr(lo, s->u.let.init, &init_ty);
     uint8_t ty = decl != ATY_UNKNOWN ? decl : (init_ty != ATY_UNKNOWN ? init_ty : ATY_I64);
-    if (decl != ATY_UNKNOWN && init_ty != ATY_UNKNOWN && decl != init_ty) {
+    if (decl != ATY_UNKNOWN && init_ty != ATY_UNKNOWN && decl != init_ty && !closure_compat(decl, init_ty)) {
         int ok = 0;
         int32_t cv = coerce_num(lo, v, init_ty, decl, &ok);
         if (ok) {
@@ -4155,7 +4531,7 @@ static void lower_stmt(Lo *lo, AstStmt *s) {
         if (s->u.ret.has) {
             v = lower_expr(lo, s->u.ret.value, &vt);
             if (lo->has_ret_ann && lo->ret_ty != ATY_VOID && lo->ret_ty != ATY_UNKNOWN && vt != ATY_UNKNOWN &&
-                vt != lo->ret_ty) {
+                vt != lo->ret_ty && !closure_compat(vt, lo->ret_ty)) {
                 int ok = 0;
                 int32_t cv = coerce_num(lo, v, vt, lo->ret_ty, &ok);
                 if (ok) {
@@ -4211,7 +4587,7 @@ static GtFunc *lower_func(Lo *global, AstFunc *af, uint32_t idx) {
     for (i = 0; i < af->nparams; i++) {
         uint8_t pt = af->params[i].has_ty
                          ? resolve_type(&lo, af->params[i].ty, af->params[i].tyname, af->params[i].line, 1)
-                         : ATY_I64;
+                         : ATY_UNKNOWN;
         int32_t v = new_vreg(&lo);
         GtOperand ops[2];
         ops[0] = gt_op_vreg(v, 8);
@@ -4236,12 +4612,26 @@ static GtFunc *lower_func(Lo *global, AstFunc *af, uint32_t idx) {
         }
         declare_var(&lo, af->params[i].name, v, pt, 1);
     }
+    if (af->is_closure && af->ncap) {
+        /* 闭包入口：从 env 逐槽装载捕获变量（按值快照） */
+        Var *env = lookup_var(&lo, "__env");
+        int32_t envv = env ? env->vreg : 0;
+        for (i = 0; i < af->ncap; i++) {
+            int32_t cv = new_vreg(&lo);
+            GtOperand ld[2];
+            ld[0] = gt_op_vreg(cv, 8);
+            ld[1] = gt_op_mem(envv, -1, 1, (int32_t)((i + 1) * 8), 8);
+            emit(&lo, GT_OP_LOAD, ld, 2);
+            declare_var(&lo, af->capnames[i], cv, af->capty[i], 1);
+        }
+    }
     {
         uint8_t bt = ATY_UNKNOWN;
         int32_t rv = lower_block_value(&lo, af->body, af->nbody, &bt);
         if (!lo.cur_term) {
-            if (rv >= 0 && bt != ATY_VOID && bt != ATY_UNKNOWN) {
-                if (lo.has_ret_ann && lo.ret_ty != ATY_UNKNOWN && lo.ret_ty != ATY_VOID && bt != lo.ret_ty) {
+            if (rv >= 0 && bt != ATY_VOID) {
+                if (lo.has_ret_ann && lo.ret_ty != ATY_UNKNOWN && lo.ret_ty != ATY_VOID && bt != lo.ret_ty &&
+                    !closure_compat(bt, lo.ret_ty)) {
                     int ok = 0;
                     int32_t cv = coerce_num(&lo, rv, bt, lo.ret_ty, &ok);
                     if (ok) {
@@ -4424,7 +4814,7 @@ static void collect_sigs(Lo *g, const AstProgram *prog) {
         for (k = 0; k < af->nparams; k++) {
             sig.ptypes[k] = af->params[k].has_ty
                                 ? resolve_type(g, af->params[k].ty, af->params[k].tyname, af->params[k].line, 1)
-                                : ATY_I64;
+                                : ATY_UNKNOWN;
             /* 聚合参数按“块指针”传递，调用方负责打包 */
         }
         for (dup = 0; dup < g->nsig; dup++) {
@@ -4517,6 +4907,7 @@ GtFunc **gt_front_lower_source(const char *name, const char *src, uint32_t *out_
     g_used_floats = 0;
     reset_strs();
     reset_tuples();
+    reset_closures();
     memset(&toks, 0, sizeof(toks));
     if (!gt_lex_all(name, src, &toks, &lex_errors)) {
         if (errors) *errors = lex_errors;
@@ -4545,6 +4936,16 @@ GtFunc **gt_front_lower_source(const char *name, const char *src, uint32_t *out_
             GtFunc *f = lower_func(&g, prog->funcs[i], i);
             funcs = (GtFunc **)gt_xrealloc(funcs, sizeof(GtFunc *) * (i + 1));
             funcs[i] = f;
+        }
+        /* 闭包函数：创建点入队，主函数降级后统一生成（可能继续入队） */
+        {
+            uint32_t k = 0;
+            while (k < g_nclos && g.errors == 0) {
+                AstFunc *cf = g_closures[k++];
+                GtFunc *f = lower_func(&g, cf, nfuncs);
+                funcs = (GtFunc **)gt_xrealloc(funcs, sizeof(GtFunc *) * (nfuncs + 1));
+                funcs[nfuncs++] = f;
+            }
         }
     }
     gt_ast_program_free(prog);

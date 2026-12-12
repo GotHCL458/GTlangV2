@@ -805,6 +805,25 @@ static void emit_inst(Cg *c, const GtInst *ins) {
         o(c, ");\n");
         break;
     }
+    case GT_OP_CALLI: {
+        /* 间接调用：ops[0]=dst，ops[1]=fnptr，ops[2..]=实参，最后一个是 env */
+        uint32_t i, nargs = ins->nops > 3 ? ins->nops - 3 : 0;
+        o(c, "  ");
+        emit_opnd(c, &ins->ops[0]);
+        o(c, " = ((u64 (*)(");
+        for (i = 0; i <= nargs; i++) o(c, i ? ", u64" : "u64");
+        o(c, "))");
+        emit_opnd(c, &ins->ops[1]);
+        o(c, ")(");
+        for (i = 0; i < nargs; i++) {
+            if (i) o(c, ", ");
+            emit_opnd(c, &ins->ops[2 + i]);
+        }
+        if (nargs) o(c, ", ");
+        emit_opnd(c, &ins->ops[2 + nargs]);
+        o(c, ");\n");
+        break;
+    }
     case GT_OP_ARG:
         of(c, "  vr[%d] = fp%lld;\n", ins->ops[0].id, (long long)ins->ops[1].imm);
         break;
@@ -828,6 +847,12 @@ static void emit_inst(Cg *c, const GtInst *ins) {
     case GT_OP_ADDR:
         o(c, "  ");
         emit_opnd(c, &ins->ops[0]);
+        if (func_index(c, ins->ops[1].sym) >= 0) {
+            o(c, " = gt_pv((const void *)");
+            emit_callee(c, ins->ops[1].sym);
+            o(c, ");\n");
+            break;
+        }
         o(c, " = gt_pv((const void *)");
         o(c, ins->ops[1].sym);
         o(c, ");\n");

@@ -145,6 +145,13 @@ jobs:
           test "$(/tmp/mth64)" = "$expect"
           ./build/gtc build tests/gt/methods.gt --target=i686-linux -o /tmp/mth32
           test "$(/tmp/mth32)" = "$expect"
+      - name: 闭包（Linux 原生输出断言）
+        run: |
+          expect="$(printf '15\n11\n8\n30\n6\n6\n6\n42\n42\n103')"
+          ./build/gtc build tests/gt/closures.gt --target=x86_64-linux -o /tmp/clo64
+          test "$(/tmp/clo64)" = "$expect"
+          ./build/gtc build tests/gt/closures.gt --target=i686-linux -o /tmp/clo32
+          test "$(/tmp/clo32)" = "$expect"
       - name: C 互操作（内嵌 TCC 目标文件 + LIR，原生运行）
         run: |
           printf 'int gt_add(int a,int b){return a+b;}\n' > /tmp/gtadd.c
@@ -323,6 +330,14 @@ jobs:
           test "$(./mth64.exe)" = "$expect"
           ./build/gtc.exe build tests/gt/methods.gt --target=i686-win32 -o mth32.exe
           test "$(./mth32.exe)" = "$expect"
+      - name: 闭包（PE32+/PE32 原生输出断言）
+        shell: bash
+        run: |
+          expect="$(printf '15\n11\n8\n30\n6\n6\n6\n42\n42\n103')"
+          ./build/gtc.exe build tests/gt/closures.gt --target=x86_64-win64 -o clo64.exe
+          test "$(./clo64.exe)" = "$expect"
+          ./build/gtc.exe build tests/gt/closures.gt --target=i686-win32 -o clo32.exe
+          test "$(./clo32.exe)" = "$expect"
       - name: C 互操作（内嵌 TCC/COFF + LIR，原生运行）
         shell: bash
         run: |

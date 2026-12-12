@@ -185,6 +185,17 @@ if [[ "$methods_out" != "$methods_expect" ]]; then
 fi
 rm -f "./build/methods_demo${EXE}"
 
+echo "[test] frontend closures (capture/first-class/indirect call)"
+"./build/gtc${EXE}" build tests/gt/closures.gt -o "./build/closures_demo${EXE}"
+closures_out="$("./build/closures_demo${EXE}")"
+closures_expect="$(printf '15\n11\n8\n30\n6\n6\n6\n42\n42\n103')"
+if [[ "$closures_out" != "$closures_expect" ]]; then
+  echo "[test] FAIL: closures 输出不匹配" >&2
+  printf '%s\n' "$closures_out" >&2
+  exit 1
+fi
+rm -f "./build/closures_demo${EXE}"
+
 echo "[test] embedded tcc assertion"
 if [[ -f vendor/tinycc/libtcc.a ]]; then
   grep -q "TinyCC" <<<"$doctor_out" || { echo "[test] FAIL: embedded tcc expected but not reported" >&2; exit 1; }

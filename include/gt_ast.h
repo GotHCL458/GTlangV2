@@ -172,6 +172,7 @@ typedef enum AstExprKind {
     AX_COMPREH,
     AX_RANGE,
     AX_TRYPROP,
+    AX_CLOSURE,
     AX_ERROR
 } AstExprKind;
 
@@ -335,6 +336,7 @@ typedef struct AstExpr {
         struct {
             struct AstExpr *sub;
         } tryp;
+        struct AstFunc *clos;
     } u;
 } AstExpr;
 
@@ -494,6 +496,10 @@ typedef struct AstFunc {
     AstStmt **body;
     uint32_t nbody;
     uint16_t line;
+    uint8_t is_closure;
+    char **capnames; /* 闭包捕获的变量名（按值快照） */
+    uint8_t *capty;
+    uint32_t ncap;
 } AstFunc;
 
 typedef struct AstConst {

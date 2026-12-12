@@ -1,0 +1,53 @@
+// 闭包与一等函数
+fn 加一(x: i64) -> i64 {
+    x + 1
+}
+
+fn 应用(f, x: i64) -> i64 {
+    f(x)
+}
+
+fn 造乘(n: i64) -> fn {
+    |x: i64| -> i64 { x * n }
+}
+
+fn 折叠(f, init: i64, xs: list[i64]) -> i64 {
+    acc := init
+    i := 0
+    while i < len(xs) {
+        acc = f(acc, xs[i])
+        i = i + 1
+    }
+    return acc
+}
+
+fn main() {
+    n := 10
+    f := |x: i64| x + n
+    put(f(5))
+
+    g := 加一
+    put(g(10))
+    put(应用(加一, 7))
+
+    m3 := 造乘(3)
+    put(m3(10))
+
+    fs := list()
+    push(fs, 加一)
+    push(fs, g)
+    put(fs[0](5))
+    put(fs[1](5))
+
+    put(折叠(|a: i64, b: i64| a + b, 0, [1, 2, 3]))
+
+    dbl := x => x * 2
+    put(dbl(21))
+
+    zero := || 42
+    put(zero())
+
+    base := 100
+    add := |a: i64, b: i64| -> i64 { a + b + base }
+    put(add(1, 2))
+}
