@@ -2001,6 +2001,90 @@ static int32_t call_str_builtin(Lo *lo, AstExpr *e, uint8_t *ty, const char *sym
     return call_rt3(lo, sym, a[0], a[1], a[2]);
 }
 
+/* 聚合实参打包：槽位写入堆块，传块指针（与形参侧解包约定配对） */
+static int32_t pack_agg(Lo *lo, int32_t v, uint8_t ty) {
+    uint32_t slots = ty_slots(lo, ty), k;
+    int32_t nbytes = new_vreg(lo);
+    int32_t buf;
+    emit_move_imm(lo, nbytes, (int64_t)slots * 8);
+    buf = call_rt1(lo, "gt_alloc", nbytes);
+    for (k = 0; k < slots; k++) {
+        GtOperand st[2];
+        st[0] = gt_op_mem(buf, -1, 1, (int32_t)(k * 8), 8);
+        st[1] = gt_op_vreg(v + (int32_t)k, 8);
+        emit(lo, GT_OP_STORE, st, 2);
+    }
+    return buf;
+}
+
+/* 通用用户函数调用：pre 为已求值的实参前缀（方法调用的 self） */
+static int32_t emit_call_sig(Lo *lo, FnSig *sig, AstExpr *e, int32_t *pre_v, uint8_t *pre_t,
+                             uint32_t npre, uint8_t *ty) {
+    GtOperand ops[8];
+    int32_t vals[8];
+    uint8_t tys[8];
+    uint32_t i, total = npre + e->u.call.nargs;
+    int32_t dst;
+    if (total != sig->nparams) {
+        lerr(lo, e->line, e->col, "E601", "函数 `%s` 需要 %u 个参数，实际 %u 个", sig->name,
+             (unsigned)sig->nparams, (unsigned)total);
+    }
+    if (total > 7) {
+        lerr(lo, e->line, e->col, "E601", "当前后端最多支持 7 个实参");
+        *ty = ATY_UNKNOWN;
+        dst = new_vreg(lo);
+        emit_move_imm(lo, dst, 0);
+        return dst;
+    }
+    for (i = 0; i < npre; i++) {
+        vals[i] = pre_v[i];
+        tys[i] = pre_t[i];
+    }
+    for (i = 0; i < e->u.call.nargs; i++) {
+        tys[npre + i] = ATY_UNKNOWN;
+        vals[npre + i] = lower_expr(lo, e->u.call.args[i], &tys[npre + i]);
+    }
+    dst = new_vreg(lo);
+    ops[0] = gt_op_vreg(dst, 8);
+    ops[1] = gt_op_sym(gt_func_intern(lo->f, sig->name), 8);
+    for (i = 0; i < total && i < 7; i++) {
+        uint8_t want = i < sig->nparams ? sig->ptypes[i] : ATY_UNKNOWN;
+        int32_t v = vals[i];
+        if (is_multi_ty(want)) {
+            if (tys[i] != ATY_UNKNOWN && tys[i] != want) {
+                lerr(lo, e->line, e->col, "E602", "参数 %u 期望 %s，实际 %s", (unsigned)(i + 1),
+                     ty_name(lo, want), ty_name(lo, tys[i]));
+            }
+            v = pack_agg(lo, v, want);
+        } else if (want != ATY_UNKNOWN && tys[i] != ATY_UNKNOWN && tys[i] != want) {
+            int ok = 0;
+            int32_t cv = coerce_num(lo, v, tys[i], want, &ok);
+            if (ok) {
+                v = cv;
+            } else {
+                lerr(lo, e->line, e->col, "E602", "参数 %u 期望 %s，实际 %s", (unsigned)(i + 1), ty_name(lo, want),
+                     ty_name(lo, tys[i]));
+            }
+        }
+        ops[2 + i] = gt_op_vreg(v, 8);
+    }
+    emit(lo, GT_OP_SAFEPOINT, NULL, 0);
+    emit(lo, GT_OP_CALL, ops, 2 + total);
+    *ty = sig->ret;
+    if (is_multi_ty(sig->ret)) {
+        uint32_t slots = ty_slots(lo, sig->ret), k;
+        int32_t base = alloc_fields(lo, slots);
+        for (k = 0; k < slots; k++) {
+            GtOperand ld[2];
+            ld[0] = gt_op_vreg(base + (int32_t)k, 8);
+            ld[1] = gt_op_mem(dst, -1, 1, (int32_t)(k * 8), 8);
+            emit(lo, GT_OP_LOAD, ld, 2);
+        }
+        return base;
+    }
+    return dst;
+}
+
 static int32_t lower_call(Lo *lo, AstExpr *e, uint8_t *ty) {
     FnSig *sig;
     uint32_t i, nargs = e->u.call.nargs;
@@ -2280,8 +2364,38 @@ static int32_t lower_call(Lo *lo, AstExpr *e, uint8_t *ty) {
             return call_rt1(lo, strcmp(nm, "keys") == 0 ? "__gt_map_keys" : "__gt_map_values", h);
         }
     }
+    /* 方法调用 obj.m(...)：解析为限定名函数 Type.m(obj, ...) */
+    if (e->u.call.callee->kind == AX_FIELD) {
+        AstExpr *fe = e->u.call.callee;
+        uint8_t bt = ATY_UNKNOWN;
+        int32_t base = lower_expr(lo, fe->u.field.base, &bt);
+        StructDef *sd = struct_def_of_ty(lo, bt);
+        char qname[256];
+        FnSig *msig;
+        int32_t pv[1];
+        uint8_t pt[1];
+        if (!sd) {
+            lerr(lo, fe->line, fe->col, "E203", "方法调用要求结构体，实际是 %s", ty_name(lo, bt));
+            *ty = ATY_UNKNOWN;
+            dst = new_vreg(lo);
+            emit_move_imm(lo, dst, 0);
+            return dst;
+        }
+        snprintf(qname, sizeof(qname), "%s.%s", sd->name, fe->u.field.name);
+        msig = find_sig(lo, qname);
+        if (!msig) {
+            lerr(lo, fe->line, fe->col, "E102", "结构体 `%s` 没有方法 `%s`", sd->name, fe->u.field.name);
+            *ty = ATY_UNKNOWN;
+            dst = new_vreg(lo);
+            emit_move_imm(lo, dst, 0);
+            return dst;
+        }
+        pv[0] = base;
+        pt[0] = bt;
+        return emit_call_sig(lo, msig, e, pv, pt, 1, ty);
+    }
     if (e->u.call.callee->kind != AX_IDENT) {
-        lerr(lo, e->line, e->col, "E603", "调用目标必须是函数名（成员/表达式调用暂不支持）");
+        lerr(lo, e->line, e->col, "E603", "调用目标必须是函数名或方法（成员/表达式调用暂不支持）");
         *ty = ATY_UNKNOWN;
         dst = new_vreg(lo);
         emit_move_imm(lo, dst, 0);
@@ -2295,57 +2409,14 @@ static int32_t lower_call(Lo *lo, AstExpr *e, uint8_t *ty) {
         emit_move_imm(lo, dst, 0);
         return dst;
     }
-    if (nargs != sig->nparams) {
-        lerr(lo, e->line, e->col, "E601", "函数 `%s` 需要 %u 个参数，实际 %u 个", sig->name,
-             (unsigned)sig->nparams, (unsigned)nargs);
-    }
-    if (nargs > 6) {
-        lerr(lo, e->line, e->col, "E601", "当前后端最多支持 6 个实参");
-        *ty = ATY_UNKNOWN;
-        dst = new_vreg(lo);
-        emit_move_imm(lo, dst, 0);
-        return dst;
-    }
-    dst = new_vreg(lo);
-    ops[0] = gt_op_vreg(dst, 8);
-    ops[1] = gt_op_sym(gt_func_intern(lo->f, sig->name), 8);
-    for (i = 0; i < nargs && i < 6; i++) {
-        uint8_t at = ATY_UNKNOWN;
-        int32_t v = lower_expr(lo, e->u.call.args[i], &at);
-        if (i < sig->nparams && at != ATY_UNKNOWN && at != sig->ptypes[i]) {
-            int ok = 0;
-            int32_t cv = coerce_num(lo, v, at, sig->ptypes[i], &ok);
-            if (ok) {
-                v = cv;
-                at = sig->ptypes[i];
-            } else {
-                lerr(lo, e->u.call.args[i]->line, e->u.call.args[i]->col, "E602", "参数 %u 期望 %s，实际 %s",
-                     (unsigned)(i + 1), ty_name(lo, sig->ptypes[i]), ty_name(lo, at));
-            }
-        }
-        if (v < 0) v = new_vreg(lo);
-        ops[2 + i] = gt_op_vreg(v, 8);
-    }
-    emit(lo, GT_OP_SAFEPOINT, NULL, 0);
-    emit(lo, GT_OP_CALL, ops, 2 + nargs);
-    *ty = sig->ret;
-    if (is_multi_ty(sig->ret)) {
-        /* 聚合返回：被调方返回堆块指针，这里按槽数逐槽装载 */
-        uint32_t slots = ty_slots(lo, sig->ret), k;
-        int32_t base = alloc_fields(lo, slots);
-        for (k = 0; k < slots; k++) {
-            GtOperand ld[2];
-            ld[0] = gt_op_vreg(base + (int32_t)k, 8);
-            ld[1] = gt_op_mem(dst, -1, 1, (int32_t)(k * 8), 8);
-            emit(lo, GT_OP_LOAD, ld, 2);
-        }
-        return base;
-    }
-    return dst;
+    return emit_call_sig(lo, sig, e, NULL, NULL, 0, ty);
 }
 
 static int32_t lower_if_expr(Lo *lo, AstExpr *e, uint8_t *ty) {
     int32_t dst = new_vreg(lo);
+    int32_t agg_dst = -1;
+    uint8_t agg_ty = ATY_UNKNOWN;
+    uint32_t agg_slots = 0;
     PList end_pl;
     uint32_t i;
     uint8_t val_ty = ATY_UNKNOWN;
@@ -2371,11 +2442,18 @@ static int32_t lower_if_expr(Lo *lo, AstExpr *e, uint8_t *ty) {
         {
             uint8_t bt = ATY_UNKNOWN;
             int32_t v = lower_block_value(lo, br->body, br->nbody, &bt);
-            if (ATY_IS_STRUCT(bt) || ATY_IS_ENUM(bt)) {
-                lerr(lo, br->cond->line, br->cond->col, "E203", "if 表达式暂不支持聚合结果（%s）",
-                     ty_name(lo, bt));
-                bt = ATY_UNKNOWN;
-                emit_move_imm(lo, dst, 0);
+            if (is_multi_ty(bt)) {
+                if (agg_dst < 0) {
+                    agg_slots = ty_slots(lo, bt);
+                    agg_dst = alloc_fields(lo, agg_slots);
+                    agg_ty = bt;
+                }
+                if (bt != agg_ty) {
+                    lerr(lo, br->cond->line, br->cond->col, "E201", "if 各分支类型不一致");
+                } else {
+                    uint32_t k;
+                    for (k = 0; k < agg_slots; k++) emit_move(lo, agg_dst + (int32_t)k, v + (int32_t)k);
+                }
             } else if (v >= 0) {
                 emit_move(lo, dst, v);
             } else {
@@ -2399,10 +2477,18 @@ static int32_t lower_if_expr(Lo *lo, AstExpr *e, uint8_t *ty) {
         push_scope(lo);
         v = lower_block_value(lo, e->u.ifx.else_body, e->u.ifx.nelse, &bt);
         pop_scope(lo);
-        if (ATY_IS_STRUCT(bt) || ATY_IS_ENUM(bt)) {
-            lerr(lo, e->line, e->col, "E203", "if 表达式暂不支持聚合结果（%s）", ty_name(lo, bt));
-            bt = ATY_UNKNOWN;
-            emit_move_imm(lo, dst, 0);
+        if (is_multi_ty(bt)) {
+            if (agg_dst < 0) {
+                agg_slots = ty_slots(lo, bt);
+                agg_dst = alloc_fields(lo, agg_slots);
+                agg_ty = bt;
+            }
+            if (bt != agg_ty) {
+                lerr(lo, e->line, e->col, "E201", "if 各分支类型不一致");
+            } else {
+                uint32_t k;
+                for (k = 0; k < agg_slots; k++) emit_move(lo, agg_dst + (int32_t)k, v + (int32_t)k);
+            }
         } else if (v >= 0) {
             emit_move(lo, dst, v);
         } else {
@@ -2422,7 +2508,7 @@ static int32_t lower_if_expr(Lo *lo, AstExpr *e, uint8_t *ty) {
         gb(lo, end_b);
     }
     *ty = have_ty ? val_ty : ATY_I64;
-    return dst;
+    return agg_dst >= 0 ? agg_dst : dst;
 }
 
 /* ---------------- match / if let / while let ---------------- */
@@ -2474,6 +2560,9 @@ static int32_t lower_match(Lo *lo, AstExpr *e, uint8_t *ty) {
     uint8_t st = ATY_UNKNOWN;
     int32_t sv = lower_expr(lo, e->u.match.subj, &st);
     int32_t dst = new_vreg(lo);
+    int32_t agg_dst = -1;
+    uint8_t agg_ty = ATY_UNKNOWN;
+    uint32_t agg_slots = 0;
     PList end_pl;
     uint8_t val_ty = ATY_UNKNOWN;
     int have_ty = 0;
@@ -2508,10 +2597,18 @@ static int32_t lower_match(Lo *lo, AstExpr *e, uint8_t *ty) {
         {
             uint8_t bt = ATY_UNKNOWN;
             int32_t v = lower_block_value(lo, a->body, a->nbody, &bt);
-            if (ATY_IS_STRUCT(bt) || ATY_IS_ENUM(bt)) {
-                lerr(lo, e->line, e->col, "E203", "match 表达式暂不支持聚合结果（%s）", ty_name(lo, bt));
-                bt = ATY_UNKNOWN;
-                emit_move_imm(lo, dst, 0);
+            if (is_multi_ty(bt)) {
+                if (agg_dst < 0) {
+                    agg_slots = ty_slots(lo, bt);
+                    agg_dst = alloc_fields(lo, agg_slots);
+                    agg_ty = bt;
+                }
+                if (bt != agg_ty) {
+                    lerr(lo, e->line, e->col, "E201", "match 各分支类型不一致");
+                } else {
+                    uint32_t k;
+                    for (k = 0; k < agg_slots; k++) emit_move(lo, agg_dst + (int32_t)k, v + (int32_t)k);
+                }
             } else if (v >= 0) {
                 emit_move(lo, dst, v);
             } else {
@@ -2537,7 +2634,7 @@ static int32_t lower_match(Lo *lo, AstExpr *e, uint8_t *ty) {
         gb(lo, end_b);
     }
     *ty = have_ty ? val_ty : ATY_I64;
-    return dst;
+    return agg_dst >= 0 ? agg_dst : dst;
 }
 
 static void lower_iflet(Lo *lo, AstStmt *s) {
@@ -3117,6 +3214,26 @@ static int32_t lower_block_value(Lo *lo, AstStmt **body, uint32_t n, uint8_t *ty
             if (lo->cur_term) break;
             v = lower_expr(lo, body[i]->u.expr, ty);
             return v;
+        }
+        if (i + 1 == n && body[i]->kind == AS_IF && body[i]->u.ifs.has_else) {
+            /* 尾位置的 if/elif/else 视为表达式（文档 9.10） */
+            AstExpr tmp;
+            AstBranch br;
+            AstStmt *s = body[i];
+            memset(&tmp, 0, sizeof(tmp));
+            memset(&br, 0, sizeof(br));
+            br.cond = s->u.ifs.cond;
+            br.body = s->u.ifs.body;
+            br.nbody = s->u.ifs.nbody;
+            tmp.kind = AX_IF;
+            tmp.line = s->line;
+            tmp.col = s->col;
+            tmp.u.ifx.nbranch = 1;
+            tmp.u.ifx.branches = &br;
+            tmp.u.ifx.else_body = s->u.ifs.else_body;
+            tmp.u.ifx.nelse = s->u.ifs.nelse;
+            tmp.u.ifx.has_else = 1;
+            return lower_if_expr(lo, &tmp, ty);
         }
         lower_stmt(lo, body[i]);
     }
@@ -4104,6 +4221,19 @@ static GtFunc *lower_func(Lo *global, AstFunc *af, uint32_t idx) {
             lerr(&lo, af->params[i].line, 1, "E201", "参数 `%s` 不能是 void", af->params[i].name);
             pt = ATY_I64;
         }
+        if (is_multi_ty(pt)) {
+            /* 聚合形参：实参传块指针，这里逐槽装载 */
+            uint32_t slots = ty_slots(&lo, pt), k;
+            int32_t base = alloc_fields(&lo, slots);
+            for (k = 0; k < slots; k++) {
+                GtOperand ld[2];
+                ld[0] = gt_op_vreg(base + (int32_t)k, 8);
+                ld[1] = gt_op_mem(v, -1, 1, (int32_t)(k * 8), 8);
+                emit(&lo, GT_OP_LOAD, ld, 2);
+            }
+            declare_var(&lo, af->params[i].name, base, pt, 1);
+            continue;
+        }
         declare_var(&lo, af->params[i].name, v, pt, 1);
     }
     {
@@ -4295,12 +4425,7 @@ static void collect_sigs(Lo *g, const AstProgram *prog) {
             sig.ptypes[k] = af->params[k].has_ty
                                 ? resolve_type(g, af->params[k].ty, af->params[k].tyname, af->params[k].line, 1)
                                 : ATY_I64;
-            if (is_multi_ty(sig.ptypes[k])) {
-                gt_diag(GT_DIAG_ERROR, "%s:%u:1: E601: 暂不支持聚合类型参数（`%s` 的参数 `%s`）", g->srcname,
-                        (unsigned)af->params[k].line, af->name, af->params[k].name);
-                g->errors++;
-                sig.ptypes[k] = ATY_I64;
-            }
+            /* 聚合参数按“块指针”传递，调用方负责打包 */
         }
         for (dup = 0; dup < g->nsig; dup++) {
             if (strcmp(g->sigs[dup].name, sig.name) == 0) {

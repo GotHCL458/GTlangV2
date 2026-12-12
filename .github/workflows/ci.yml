@@ -138,6 +138,13 @@ jobs:
           test "$(/tmp/err64)" = "$errs"
           ./build/gtc build tests/gt/errors.gt --target=i686-linux -o /tmp/err32
           test "$(/tmp/err32)" = "$errs"
+      - name: impl 方法（Linux 原生输出断言）
+        run: |
+          expect="$(printf '点 { x: 4, y: 6 }\n52\n点 { x: 10, y: 20 }\n0\n30')"
+          ./build/gtc build tests/gt/methods.gt --target=x86_64-linux -o /tmp/mth64
+          test "$(/tmp/mth64)" = "$expect"
+          ./build/gtc build tests/gt/methods.gt --target=i686-linux -o /tmp/mth32
+          test "$(/tmp/mth32)" = "$expect"
       - name: C 互操作（内嵌 TCC 目标文件 + LIR，原生运行）
         run: |
           printf 'int gt_add(int a,int b){return a+b;}\n' > /tmp/gtadd.c
@@ -308,6 +315,14 @@ jobs:
           test "$(./err64.exe)" = "$errs"
           ./build/gtc.exe build tests/gt/errors.gt --target=i686-win32 -o err32.exe
           test "$(./err32.exe)" = "$errs"
+      - name: impl 方法（PE32+/PE32 原生输出断言）
+        shell: bash
+        run: |
+          expect="$(printf '点 { x: 4, y: 6 }\n52\n点 { x: 10, y: 20 }\n0\n30')"
+          ./build/gtc.exe build tests/gt/methods.gt --target=x86_64-win64 -o mth64.exe
+          test "$(./mth64.exe)" = "$expect"
+          ./build/gtc.exe build tests/gt/methods.gt --target=i686-win32 -o mth32.exe
+          test "$(./mth32.exe)" = "$expect"
       - name: C 互操作（内嵌 TCC/COFF + LIR，原生运行）
         shell: bash
         run: |

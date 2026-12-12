@@ -955,7 +955,7 @@ static void test_front_check(void) {
     CHECK(gt_front_check_source("structfield.gt",
                                 "struct P { x: int }\nfn main() -> i64 { p := P { y: 1 }\n return 0 }\n") > 0);
     CHECK(gt_front_check_source("structparam.gt",
-                                "struct P { x: int }\nfn f(p: P) -> i64 { return 0 }\nfn main() -> i64 { return 0 }\n") >
+                                "struct P { x: int }\nfn f(p: P) -> i64 { return 0 }\nfn main() -> i64 { return 0 }\n") ==
           0);
     CHECK(gt_front_check_source("structarith.gt",
                                 "struct P { x: int }\nfn main() -> i64 { p := P { x: 1 }\n return p + 1 }\n") > 0);
@@ -968,7 +968,7 @@ static void test_front_check(void) {
                                 "enum E { A, B }\nfn main() -> i64 { e := E::A\n"
                                 " match e { E::A => { put(1) } }\n return 0 }\n") > 0);
     CHECK(gt_front_check_source("enumparam.gt",
-                                "enum E { A, B }\nfn f(e: E) -> i64 { return 0 }\nfn main() -> i64 { return 0 }\n") >
+                                "enum E { A, B }\nfn f(e: E) -> i64 { return 0 }\nfn main() -> i64 { return 0 }\n") ==
           0);
     CHECK(gt_front_check_source("enumvariant.gt",
                                 "enum E { A, B }\nfn main() -> i64 { e := E::C\n return 0 }\n") > 0);
@@ -1037,6 +1037,16 @@ static void test_front_check(void) {
                                 " put(xs |> len)\n return 0 }\n") == 0);
     CHECK(gt_front_check_source("throwout.gt",
                                 "fn main() -> i64 { throw \"e\"\n return 0 }\n") > 0);
+    CHECK(gt_front_check_source("impl.gt",
+                                "struct P { x: i64 }\nimpl P { fn 双(self) -> P { P { x: self.x * 2 } } }\n"
+                                "fn main() -> i64 { p := P { x: 3 }\n q := p.双()\n put(q)\n return q.x }\n") == 0);
+    CHECK(gt_front_check_source("nestedfn.gt",
+                                "fn outer() -> i64 { fn inner(x: i64) -> i64 { x + 1 }\n inner(2) }\n"
+                                "fn main() -> i64 { return outer() }\n") == 0);
+    CHECK(gt_front_check_source("traitdecl.gt",
+                                "trait T { fn f(self) -> i64 }\nstruct P { x: i64 }\n"
+                                "impl T for P { fn f(self) -> i64 { self.x } }\n"
+                                "fn main() -> i64 { p := P { x: 1 }\n return p.f() }\n") == 0);
 }
 
 static void test_front_build(void) {

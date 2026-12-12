@@ -17,6 +17,7 @@ typedef struct Ps {
     char **struct_names;
     uint32_t n_struct_names;
     int no_cond_if; /* 列表推导的迭代表达式内不解析三元 if */
+    struct AstProgram *prog; /* 顶层程序（用于嵌套函数提升） */
 } Ps;
 
 static char *dup_text(const char *s);
@@ -110,6 +111,7 @@ static AstStmt *new_stmt(uint8_t kind, uint16_t line, uint16_t col) {
 static void free_expr(AstExpr *e);
 static void free_pat(AstPattern *p);
 static AstStmt *parse_if_stmt(Ps *p);
+static AstFunc *parse_fn(Ps *p);
 
 static void push_stmt(AstStmt ***arr, uint32_t *n, AstStmt *s) {
     *arr = (AstStmt **)gt_xrealloc(*arr, sizeof(AstStmt *) * (*n + 1));
@@ -1583,6 +1585,23 @@ static AstStmt *parse_stmt(Ps *p) {
     case GT_TK_IMPL:
         perr_unsupported(p, "块内声明（struct/enum/trait/impl 仅允许在顶层）");
         return NULL;
+    case GT_TK_FN: {
+        /* 嵌套函数：提升到顶层（不捕获外层局部变量，文档 7.2） */
+        AstStmt *noop = new_stmt(AS_BLOCK, t->line, t->col);
+        AstFunc *f = parse_fn(p);
+        if (!f) return NULL;
+        if (p->prog) {
+            uint32_t k;
+            for (k = 0; k < p->prog->nfuncs; k++) {
+                if (strcmp(p->prog->funcs[k]->name, f->name) == 0) {
+                    perr(p, t, "嵌套函数 `%s` 与已有函数同名", f->name);
+                    return NULL;
+                }
+            }
+            push_func(p->prog, f);
+        }
+        return noop;
+    }
     case GT_TK_LBRACE:
         return parse_block(p);
     default:
@@ -1921,12 +1940,110 @@ static void parse_import(Ps *p) {
     accept(p, GT_TK_SEMI);
 }
 
+/* impl 块：impl Type { fn m(self, ...) {...} } / impl Trait for Type { ... }
+ * 方法以限定名 `Type.m` 注册为普通函数，第一个参数为 self。 */
+static void parse_impl(Ps *p) {
+    char *tyname;
+    advance(p); /* impl */
+    if (at(p, GT_TK_LBRACKET)) {
+        int depth = 0;
+        while (!at(p, GT_TK_EOF)) {
+            if (at(p, GT_TK_LBRACKET)) depth++;
+            else if (at(p, GT_TK_RBRACKET)) {
+                depth--;
+                if (depth == 0) {
+                    advance(p);
+                    break;
+                }
+            }
+            advance(p);
+        }
+    }
+    if (!at(p, GT_TK_IDENT)) {
+        perr(p, cur(p), "impl 后期望类型名");
+        return;
+    }
+    tyname = dup_text(cur(p)->text);
+    advance(p);
+    if (accept(p, GT_TK_FOR)) {
+        if (!at(p, GT_TK_IDENT)) {
+            perr(p, cur(p), "for 后期望类型名");
+            free(tyname);
+            return;
+        }
+        free(tyname);
+        tyname = dup_text(cur(p)->text);
+        advance(p);
+    }
+    if (!expect(p, GT_TK_LBRACE, "{")) {
+        free(tyname);
+        return;
+    }
+    while (!at(p, GT_TK_RBRACE) && !at(p, GT_TK_EOF)) {
+        if (accept(p, GT_TK_SEMI)) continue;
+        if (at(p, GT_TK_FN)) {
+            AstFunc *f = parse_fn(p);
+            char qname[256];
+            if (!f) {
+                free(tyname);
+                return;
+            }
+            snprintf(qname, sizeof(qname), "%s.%s", tyname, f->name);
+            free(f->name);
+            f->name = dup_text(qname);
+            if (f->nparams > 0 && !f->params[0].has_ty) {
+                f->params[0].has_ty = 1;
+                f->params[0].ty = ATY_OTHER;
+                f->params[0].tyname = dup_text(tyname);
+            }
+            push_func(p->prog, f);
+            continue;
+        }
+        if (at(p, GT_TK_IDENT) && strcmp(cur(p)->text, "type") == 0) {
+            advance(p);
+            if (at(p, GT_TK_IDENT)) advance(p);
+            if (accept(p, GT_TK_ASSIGN)) {
+                char *sub = NULL;
+                parse_type(p, &sub);
+                free(sub);
+            }
+            continue;
+        }
+        perr(p, cur(p), "impl 块内只允许 fn / type");
+        free(tyname);
+        return;
+    }
+    if (!expect(p, GT_TK_RBRACE, "}")) {
+        free(tyname);
+        return;
+    }
+    free(tyname);
+}
+
+/* trait 块：解析并忽略（trait 对象/动态分发暂不生成代码） */
+static void parse_trait(Ps *p) {
+    int depth = 0;
+    advance(p); /* trait */
+    if (at(p, GT_TK_IDENT)) advance(p);
+    if (accept(p, GT_TK_COLON)) {
+        while (at(p, GT_TK_IDENT) || at(p, GT_TK_COMMA)) advance(p);
+    }
+    if (!expect(p, GT_TK_LBRACE, "{")) return;
+    depth = 1;
+    while (!at(p, GT_TK_EOF) && depth > 0) {
+        if (at(p, GT_TK_LBRACE)) depth++;
+        else if (at(p, GT_TK_RBRACE)) depth--;
+        advance(p);
+    }
+}
+
 AstProgram *gt_parse_program(const char *name, const GtTokens *toks, int *errors) {
     Ps p;
     AstProgram *prog = (AstProgram *)gt_xcalloc(1, sizeof(AstProgram));
     memset(&p, 0, sizeof(p));
     p.name = name ? name : "<source>";
     p.t = toks;
+    p.prog = prog;
     if (errors) *errors = 0;
 
     /* 预扫描顶层结构体名：用于在表达式层区分 `Name { ... }` 与普通块 */
@@ -1979,7 +2096,17 @@ AstProgram *gt_parse_program(const char *name, const GtTokens *toks, int *errors
             perr_unsupported(&p, "extern 块");
             break;
         }
-        if (at(&p, GT_TK_TRAIT) || at(&p, GT_TK_IMPL) || at(&p, GT_TK_MOD) || at(&p, GT_TK_MATCH)) {
+        if (at(&p, GT_TK_TRAIT)) {
+            parse_trait(&p);
+            if (p.failed) break;
+            continue;
+        }
+        if (at(&p, GT_TK_IMPL)) {
+            parse_impl(&p);
+            if (p.failed) break;
+            continue;
+        }
+        if (at(&p, GT_TK_MOD) || at(&p, GT_TK_MATCH)) {
             perr_unsupported(&p, "该顶层声明");
             break;
         }

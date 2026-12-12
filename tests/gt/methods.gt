@@ -1,0 +1,51 @@
+// impl 方法、self、结构体参数/返回值、嵌套函数、trait 声明
+struct 点 {
+    x: i64
+    y: i64
+}
+
+impl 点 {
+    fn 加(self, o: 点) -> 点 {
+        点 { x: self.x + o.x, y: self.y + o.y }
+    }
+
+    fn 长度平方(self) -> i64 {
+        self.x * self.x + self.y * self.y
+    }
+
+    fn 缩放(self, k: i64) -> 点 {
+        点 { x: self.x * k, y: self.y * k }
+    }
+}
+
+trait 形状 {
+    fn 面积(self) -> f64
+}
+
+impl 形状 for 点 {
+    fn 面积(self) -> f64 {
+        0.0
+    }
+}
+
+fn outer() -> i64 {
+    fn inner(x: i64) -> i64 {
+        x * 2
+    }
+    fn 递归(n: i64) -> i64 {
+        if n <= 1 { 1 } else { n * 递归(n - 1) }
+    }
+    inner(3) + 递归(4)
+}
+
+fn main() {
+    a := 点 { x: 1, y: 2 }
+    b := 点 { x: 3, y: 4 }
+    c := a.加(b)
+    put(c)
+    put(c.长度平方())
+    d := a.缩放(10)
+    put(d)
+    put(a.面积())
+    put(outer())
+}

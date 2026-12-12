@@ -174,6 +174,17 @@ if [[ "$errors_out" != "$errors_expect" ]]; then
 fi
 rm -f "./build/errors_demo${EXE}"
 
+echo "[test] frontend methods (impl/self/struct params/nested fn)"
+"./build/gtc${EXE}" build tests/gt/methods.gt -o "./build/methods_demo${EXE}"
+methods_out="$("./build/methods_demo${EXE}")"
+methods_expect="$(printf '点 { x: 4, y: 6 }\n52\n点 { x: 10, y: 20 }\n0\n30')"
+if [[ "$methods_out" != "$methods_expect" ]]; then
+  echo "[test] FAIL: methods 输出不匹配" >&2
+  printf '%s\n' "$methods_out" >&2
+  exit 1
+fi
+rm -f "./build/methods_demo${EXE}"
+
 echo "[test] embedded tcc assertion"
 if [[ -f vendor/tinycc/libtcc.a ]]; then
   grep -q "TinyCC" <<<"$doctor_out" || { echo "[test] FAIL: embedded tcc expected but not reported" >&2; exit 1; }
