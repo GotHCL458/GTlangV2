@@ -28,7 +28,7 @@ $bins = @()
 foreach ($v in $variants) {
     $out = Join-Path $build ($v.Name + '.exe')
     if (-not (Test-Path $out)) {
-        & $cc -O2 -DONE_SOURCE=1 @($v.Defs) "-I$tcc" "-I$($tcc)/include" (Join-Path $tcc 'tcc.c') -o $out 2>$null
+        & $cc -O2 -DONE_SOURCE=1 @($v.Defs) "-I$tcc" (Join-Path $tcc 'tcc.c') -o $out 2>$null
     }
     $bins += $out
 }

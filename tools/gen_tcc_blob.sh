@@ -29,7 +29,7 @@ build_one() {
   local name="$1"; shift
   local out="$BUILD/$name$EXT"
   if [[ ! -f "$out" ]]; then
-    if ! "$CC" -O2 -DONE_SOURCE=1 "$@" -I"$TCC" -I"$TCC/include" "$TCC/tcc.c" -o "$out" $LIBS; then
+    if ! "$CC" -O2 -DONE_SOURCE=1 "$@" -I"$TCC" "$TCC/tcc.c" -o "$out" $LIBS; then
       echo "[tcc-blob] WARN: 构建 $name 失败"
     fi
   fi
