@@ -137,6 +137,16 @@ static int cmd_build(int argc, char **argv) {
         gt_diag(GT_DIAG_ERROR, "build: 无法读取 %s", in);
         return 1;
     }
+    {
+        int ierr = 0;
+        char *merged = gt_front_expand_imports(in, src, &ierr);
+        if (!merged) {
+            free(src);
+            return 1;
+        }
+        free(src);
+        src = merged;
+    }
     err[0] = '\0';
     if (gt_front_build_source(in, src, target, out, err, sizeof(err)) != 0) {
         free(src);
@@ -166,6 +176,16 @@ static int cmd_check(int argc, char **argv) {
     if (read_file(in, &src) != 0) {
         gt_diag(GT_DIAG_ERROR, "check: 无法读取 %s", in);
         return 1;
+    }
+    {
+        int ierr = 0;
+        char *merged = gt_front_expand_imports(in, src, &ierr);
+        if (!merged) {
+            free(src);
+            return 1;
+        }
+        free(src);
+        src = merged;
     }
     errors = gt_front_check_source(in, src);
     free(src);

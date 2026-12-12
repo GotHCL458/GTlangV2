@@ -11,6 +11,10 @@
 /* 只做词法/语法/类型检查；返回错误个数（0 表示通过） */
 int gt_front_check_source(const char *name, const char *src);
 
+/* 展开用户模块 import（递归读入 a/b/c.gt 或 a/b/c/mod.gt 源码并拼接）；
+ * 成功返回 malloc 的合并源码（调用方 free），失败返回 NULL。 */
+char *gt_front_expand_imports(const char *name, const char *src, int *errors);
+
 /* 编译为可执行文件；成功返回 0，失败返回 -1（诊断已输出，err 里是概要） */
 int gt_front_build_source(const char *name, const char *src, const char *target_id, const char *out_path,
                           char *err, size_t errcap);

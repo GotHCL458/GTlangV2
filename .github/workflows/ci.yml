@@ -201,6 +201,13 @@ jobs:
           test "$(/tmp/cr64)" = "$expect"
           ./build/gtc build tests/gt/crypto.gt --target=i686-linux -o /tmp/cr32
           test "$(/tmp/cr32)" = "$expect"
+      - name: 用户模块 import（Linux 原生输出断言）
+        run: |
+          expect="$(printf '25\n你好，甲\n3\n你好，乙')"
+          ./build/gtc build tests/gt/modmain.gt --target=x86_64-linux -o /tmp/mm64
+          test "$(/tmp/mm64)" = "$expect"
+          ./build/gtc build tests/gt/modmain.gt --target=i686-linux -o /tmp/mm32
+          test "$(/tmp/mm32)" = "$expect"
       - name: C 互操作（内嵌 TCC 目标文件 + LIR，原生运行）
         run: |
           printf 'int gt_add(int a,int b){return a+b;}\n' > /tmp/gtadd.c
@@ -443,6 +450,14 @@ jobs:
           test "$(./cr64.exe)" = "$expect"
           ./build/gtc.exe build tests/gt/crypto.gt --target=i686-win32 -o cr32.exe
           test "$(./cr32.exe)" = "$expect"
+      - name: 用户模块 import（PE32+/PE32 原生输出断言）
+        shell: bash
+        run: |
+          expect="$(printf '25\n你好，甲\n3\n你好，乙')"
+          ./build/gtc.exe build tests/gt/modmain.gt --target=x86_64-win64 -o mm64.exe
+          test "$(./mm64.exe)" = "$expect"
+          ./build/gtc.exe build tests/gt/modmain.gt --target=i686-win32 -o mm32.exe
+          test "$(./mm32.exe)" = "$expect"
       - name: C 互操作（内嵌 TCC/COFF + LIR，原生运行）
         shell: bash
         run: |

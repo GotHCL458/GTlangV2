@@ -1,0 +1,10 @@
+// 用户模块：import a.b.c 与 import ... as 别名
+import mod.util
+import mod.str as s
+
+fn main() {
+    put(平方(5))
+    put(s.问候("甲"))
+    put(s.版本)
+    put(问候("乙"))
+}

@@ -305,6 +305,17 @@ if [[ "$crypto_out" != "$crypto_expect" ]]; then
 fi
 rm -f "./build/crypto_demo${EXE}"
 
+echo "[test] frontend modules (import a.b.c / as 别名)"
+"./build/gtc${EXE}" build tests/gt/modmain.gt -o "./build/modules_demo${EXE}"
+modules_out="$("./build/modules_demo${EXE}")"
+modules_expect="$(printf '25\n你好，甲\n3\n你好，乙')"
+if [[ "$modules_out" != "$modules_expect" ]]; then
+  echo "[test] FAIL: modules 输出不匹配" >&2
+  printf '%s\n' "$modules_out" >&2
+  exit 1
+fi
+rm -f "./build/modules_demo${EXE}"
+
 echo "[test] embedded tcc assertion"
 if [[ -f vendor/tinycc/libtcc.a ]]; then
   grep -q "TinyCC" <<<"$doctor_out" || { echo "[test] FAIL: embedded tcc expected but not reported" >&2; exit 1; }

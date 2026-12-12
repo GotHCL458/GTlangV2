@@ -1,5 +1,7 @@
 #include "gt_front.h"
 
+#include <ctype.h>
+
 #include "gt_abi.h"
 #include "gt_cgen.h"
 #include "gt_codegen.h"
@@ -46,6 +48,461 @@ static void add_string_literals(GtObject *obj) {
         gt_obj_write_bytes(obj, (uint32_t)sec, off + lit->len, "", 1);
         gt_obj_add_symbol(obj, lit->name, GT_SYM_LOCAL, (uint32_t)sec, off, NULL);
     }
+}
+
+/* ---------------- 用户模块 import 展开 ----------------
+ * 文档第 12 节：import a.b.c / import "工具.gt" [as 别名]。
+ * 这里在源码层展开：递归读入模块文件并拼接为同一编译单元；别名限定访问
+ * （别名.函数）通过去掉前缀映射到扁平符号。 */
+
+typedef struct ImpCtx {
+    char **loaded; /* 已加载的模块路径 */
+    uint32_t nloaded, caploaded;
+    char **stack; /* 递归栈（环路检测） */
+    uint32_t nstack, capstack;
+    int errors;
+    int depth;
+} ImpCtx;
+
+static const char *k_stdlib_mods[] = {"math",  "string", "file",   "os",   "json",  "toml",  "net",
+                                      "http",  "web",    "sql",    "rand", "random", "crypto", "entropy",
+                                      "session", "core", "ast",    "sys",  "io",    "time",  "decimal"};
+
+static bool imp_is_stdlib(const char *n) {
+    size_t i;
+    for (i = 0; i < sizeof(k_stdlib_mods) / sizeof(k_stdlib_mods[0]); i++) {
+        if (strcmp(n, k_stdlib_mods[i]) == 0) return true;
+    }
+    return false;
+}
+
+static char *imp_read_file(const char *path, long *out_len) {
+    FILE *f = fopen(path, "rb");
+    long len;
+    char *buf;
+    if (!f) return NULL;
+    if (fseek(f, 0, SEEK_END) != 0) {
+        fclose(f);
+        return NULL;
+    }
+    len = ftell(f);
+    if (len < 0) {
+        fclose(f);
+        return NULL;
+    }
+    fseek(f, 0, SEEK_SET);
+    buf = (char *)malloc((size_t)len + 1);
+    if (!buf) {
+        fclose(f);
+        return NULL;
+    }
+    if (len > 0 && fread(buf, 1, (size_t)len, f) != (size_t)len) {
+        free(buf);
+        fclose(f);
+        return NULL;
+    }
+    buf[len] = '\0';
+    fclose(f);
+    if (out_len) *out_len = len;
+    return buf;
+}
+
+static bool imp_stack_push(ImpCtx *c, const char *p) {
+    uint32_t i;
+    for (i = 0; i < c->nstack; i++) {
+        if (strcmp(c->stack[i], p) == 0) return false; /* 环路 */
+    }
+    if (c->nstack == c->capstack) {
+        c->capstack = c->capstack ? c->capstack * 2 : 8;
+        c->stack = (char **)realloc(c->stack, sizeof(char *) * c->capstack);
+    }
+    c->stack[c->nstack++] = strdup(p);
+    return true;
+}
+
+static void imp_stack_pop(ImpCtx *c) {
+    if (c->nstack) {
+        free(c->stack[--c->nstack]);
+    }
+}
+
+static bool imp_loaded(ImpCtx *c, const char *p) {
+    uint32_t i;
+    for (i = 0; i < c->nloaded; i++) {
+        if (strcmp(c->loaded[i], p) == 0) return true;
+    }
+    return false;
+}
+
+static void imp_mark(ImpCtx *c, const char *p) {
+    if (c->nloaded == c->caploaded) {
+        c->caploaded = c->caploaded ? c->caploaded * 2 : 8;
+        c->loaded = (char **)realloc(c->loaded, sizeof(char *) * c->caploaded);
+    }
+    c->loaded[c->nloaded++] = strdup(p);
+}
+
+static void imp_ctx_free(ImpCtx *c) {
+    uint32_t i;
+    for (i = 0; i < c->nloaded; i++) free(c->loaded[i]);
+    free(c->loaded);
+    for (i = 0; i < c->nstack; i++) free(c->stack[i]);
+    free(c->stack);
+}
+
+/* 拼接动态字符串 */
+typedef struct SB {
+    char *d;
+    size_t n, cap;
+} SB;
+
+static void sb_add(SB *b, const char *s, size_t l) {
+    if (b->n + l + 1 > b->cap) {
+        size_t nc = b->cap ? b->cap : 256;
+        while (nc < b->n + l + 1) nc *= 2;
+        b->d = (char *)realloc(b->d, nc);
+        b->cap = nc;
+    }
+    memcpy(b->d + b->n, s, l);
+    b->n += l;
+    b->d[b->n] = '\0';
+}
+
+static void sb_adds(SB *b, const char *s) { sb_add(b, s, strlen(s)); }
+
+static char *imp_dir_of(const char *path) {
+    const char *a = strrchr(path, '/');
+    const char *b = strrchr(path, '\\');
+    const char *cut = a > b ? a : b;
+    char *d;
+    size_t n;
+    if (!cut) return strdup(".");
+    n = (size_t)(cut - path);
+    if (n == 0) n = 1;
+    d = (char *)malloc(n + 1);
+    memcpy(d, path, n);
+    d[n] = '\0';
+    return d;
+}
+
+/* 以 base_dir 为根解析模块：a.b.c → a/b/c.gt | a/b/c/mod.gt；文件导入直接用路径 */
+static char *imp_resolve(ImpCtx *c, const char *base_dir, char **segs, uint32_t nsegs, const char *file) {
+    char rel[512];
+    char cand[1024];
+    uint32_t i;
+    long len;
+    char *txt;
+    (void)c;
+    if (file) {
+        snprintf(cand, sizeof(cand), "%s/%s", base_dir, file);
+        txt = imp_read_file(cand, &len);
+        if (txt) {
+            free(txt);
+            return strdup(cand);
+        }
+        txt = imp_read_file(file, &len);
+        if (txt) {
+            free(txt);
+            return strdup(file);
+        }
+        return NULL;
+    }
+    rel[0] = '\0';
+    for (i = 0; i < nsegs; i++) {
+        if (i) strncat(rel, "/", sizeof(rel) - strlen(rel) - 1);
+        strncat(rel, segs[i], sizeof(rel) - strlen(rel) - 1);
+    }
+    snprintf(cand, sizeof(cand), "%s/%s.gt", base_dir, rel);
+    txt = imp_read_file(cand, &len);
+    if (txt) {
+        free(txt);
+        return strdup(cand);
+    }
+    snprintf(cand, sizeof(cand), "%s/%s/mod.gt", base_dir, rel);
+    txt = imp_read_file(cand, &len);
+    if (txt) {
+        free(txt);
+        return strdup(cand);
+    }
+    {
+        const char *gp = getenv("GT_PATH");
+        if (gp && *gp) {
+            const char *p = gp;
+            while (*p) {
+                const char *end = strchr(p, ';');
+                size_t n = end ? (size_t)(end - p) : strlen(p);
+                if (n > 0 && n < 900) {
+                    char dir[1024];
+                    memcpy(dir, p, n);
+                    dir[n] = '\0';
+                    snprintf(cand, sizeof(cand), "%s/%s.gt", dir, rel);
+                    txt = imp_read_file(cand, &len);
+                    if (txt) {
+                        free(txt);
+                        return strdup(cand);
+                    }
+                    snprintf(cand, sizeof(cand), "%s/%s/mod.gt", dir, rel);
+                    txt = imp_read_file(cand, &len);
+                    if (txt) {
+                        free(txt);
+                        return strdup(cand);
+                    }
+                }
+                if (!end) break;
+                p = end + 1;
+            }
+        }
+    }
+    return NULL;
+}
+
+/* 去掉 `别名.` 前缀（仅当别名前不是标识符字符、后接标识符起始字符） */
+static void imp_strip_prefix(char *line, const char *alias) {
+    size_t al = strlen(alias);
+    char *p = line;
+    while ((p = strstr(p, alias)) != NULL) {
+        size_t off = (size_t)(p - line);
+        char prev = off ? line[off - 1] : ' ';
+        char after = p[al + 1];
+        bool prev_ok = !(isalnum((unsigned char)prev) || prev == '_' || (unsigned char)prev >= 0x80);
+        bool after_ok = (isalnum((unsigned char)after) || after == '_' || (unsigned char)after >= 0x80);
+        if (prev_ok && p[al] == '.' && after_ok) {
+            memmove(p, p + al + 1, strlen(p + al + 1) + 1);
+        } else {
+            p += al;
+        }
+    }
+}
+
+static char *imp_process(ImpCtx *c, const char *name, const char *src, const char *base_dir);
+
+/* 处理单个 import 行：返回需要保留的原文长度（保留则整行留下），并把模块源码写入 out */
+static void imp_handle_line(ImpCtx *c, const char *name, const char *line, const char *base_dir, SB *out,
+                            SB *prelude) {
+    const char *p = line;
+    char segs[16][96];
+    char *segp[16];
+    uint32_t nsegs = 0;
+    char alias[128];
+    char file[512];
+    bool is_file = false;
+    int i;
+    char *path;
+    char *mod_src;
+    char *merged;
+    while (*p == ' ' || *p == '\t') p++;
+    if (strncmp(p, "import", 6) != 0) return;
+    p += 6;
+    if (*p != ' ' && *p != '\t') return;
+    while (*p == ' ' || *p == '\t') p++;
+    alias[0] = '\0';
+    file[0] = '\0';
+    if (*p == '"') {
+        const char *q = p + 1;
+        size_t k = 0;
+        while (*q && *q != '"' && k + 1 < sizeof(file)) file[k++] = *q++;
+        file[k] = '\0';
+        is_file = true;
+        if (*q == '"') q++;
+        while (*q == ' ' || *q == '\t') q++;
+        if (strncmp(q, "as", 2) == 0) {
+            q += 2;
+            while (*q == ' ' || *q == '\t') q++;
+            {
+                size_t k2 = 0;
+                while (*q && *q != ' ' && *q != '\t' && k2 + 1 < sizeof(alias)) alias[k2++] = *q++;
+                alias[k2] = '\0';
+            }
+        }
+    } else {
+        while (*p && *p != ' ' && *p != '\t') {
+            if (*p == '.') {
+                p++;
+                continue;
+            }
+            if (nsegs < 16) {
+                size_t k = 0;
+                while (*p && *p != '.' && *p != ' ' && *p != '\t' && k + 1 < sizeof(segs[0])) {
+                    segs[nsegs][k++] = *p++;
+                }
+                segs[nsegs][k] = '\0';
+                if (k) nsegs++;
+            } else {
+                p++;
+            }
+        }
+        while (*p == ' ' || *p == '\t') p++;
+        if (nsegs > 0 && strcmp(segs[0], "c") == 0 && *p == '"') return; /* C 头：交给解析器忽略 */
+        if (strncmp(p, "as", 2) == 0) {
+            p += 2;
+            while (*p == ' ' || *p == '\t') p++;
+            {
+                size_t k2 = 0;
+                while (*p && *p != ' ' && *p != '\t' && k2 + 1 < sizeof(alias)) alias[k2++] = *p++;
+                alias[k2] = '\0';
+            }
+        }
+    }
+    {
+        uint32_t si;
+        for (si = 0; si < nsegs; si++) segp[si] = segs[si];
+    }
+    if (is_file) {
+        const char *base = strrchr(file, '/');
+        const char *bs = strrchr(file, '\\');
+        const char *leaf = base > bs ? base : bs;
+        if (!alias[0]) {            size_t k;
+            strncpy(alias, leaf ? leaf + 1 : file, sizeof(alias) - 1);
+            alias[sizeof(alias) - 1] = '\0';
+            k = strlen(alias);
+            if (k > 3 && strcmp(alias + k - 3, ".gt") == 0) alias[k - 3] = '\0';
+        }
+    } else if (!alias[0] && nsegs) {
+        strncpy(alias, segs[nsegs - 1], sizeof(alias) - 1);
+        alias[sizeof(alias) - 1] = '\0';
+    }
+    if (!is_file && nsegs == 1 && imp_is_stdlib(segs[0])) {
+        sb_adds(prelude, line);
+        sb_adds(prelude, "\n");
+        return;
+    }
+    if (!is_file && nsegs == 0) return;
+    path = imp_resolve(c, base_dir, segp, nsegs, is_file ? file : NULL);
+    if (!path) {
+        gt_diag(GT_DIAG_ERROR, "%s: E004: 找不到模块 `%s`", name, is_file ? file : segs[0]);
+        c->errors++;
+        return;
+    }
+    if (imp_loaded(c, path) || !imp_stack_push(c, path)) {
+        free(path);
+        /* 已加载/环路：跳过；别名前缀仍要清理 */
+        return;
+    }
+    mod_src = imp_read_file(path, NULL);
+    if (!mod_src) {
+        imp_stack_pop(c);
+        free(path);
+        return;
+    }
+    merged = imp_process(c, path, mod_src, imp_dir_of(path));
+    free(mod_src);
+    imp_stack_pop(c);
+    imp_mark(c, path);
+    if (merged) {
+        sb_adds(out, merged);
+        sb_adds(out, "\n");
+        free(merged);
+    }
+    free(path);
+    (void)i;
+    /* 记录别名供调用方清理（通过 out 之后处理不了，这里追加一个标记行） */
+    if (alias[0]) {
+        sb_adds(prelude, "//@alias ");
+        sb_adds(prelude, alias);
+        sb_adds(prelude, "\n");
+    }
+}
+
+static char *imp_process(ImpCtx *c, const char *name, const char *src, const char *base_dir) {
+    SB body, prelude, mods;
+    char *work;
+    char *line;
+    size_t i;
+    uint32_t aliases_n = 0;
+    char aliases[16][128];
+    memset(&body, 0, sizeof(body));
+    memset(&prelude, 0, sizeof(prelude));
+    memset(&mods, 0, sizeof(mods));
+    if (++c->depth > 32) {
+        c->errors++;
+        c->depth--;
+        return NULL;
+    }
+    work = strdup(src);
+    /* 逐行：import 行处理，其余行保留（稍后做别名前缀清理） */
+    line = work;
+    while (line && *line) {
+        char *nl = strchr(line, '\n');
+        char *trim;
+        if (nl) *nl = '\0';
+        trim = line;
+        while (*trim == ' ' || *trim == '\t') trim++;
+        if (strncmp(trim, "import", 6) == 0 && (trim[6] == ' ' || trim[6] == '\t')) {
+            imp_handle_line(c, name, trim, base_dir, &mods, &prelude);
+        } else {
+            sb_adds(&body, line);
+            sb_adds(&body, "\n");
+        }
+        if (!nl) break;
+        line = nl + 1;
+    }
+    free(work);
+    /* 从 prelude 中提取别名清单 */
+    {
+        char *p = prelude.d;
+        while (p && *p) {
+            char *nl = strchr(p, '\n');
+            if (nl) *nl = '\0';
+            if (strncmp(p, "//@alias ", 9) == 0 && aliases_n < 16) {
+                strncpy(aliases[aliases_n], p + 9, sizeof(aliases[0]) - 1);
+                aliases[aliases_n][sizeof(aliases[0]) - 1] = '\0';
+                aliases_n++;
+            } else if (p[0] && p[0] != '/' ) {
+                /* 保留标准库 import 行到 body 头部 */
+            }
+            if (!nl) break;
+            p = nl + 1;
+        }
+    }
+    for (i = 0; i < aliases_n; i++) {
+        long k;
+        char *scan = body.d;
+        (void)k;
+        if (!scan) break;
+        imp_strip_prefix(scan, aliases[i]);
+    }
+    {
+        SB out;
+        memset(&out, 0, sizeof(out));
+        /* prelude 里的标准库 import 行保留（解析器会忽略，但保持语义可见） */
+        if (prelude.d) {
+            char *p = prelude.d;
+            while (p && *p) {
+                char *nl = strchr(p, '\n');
+                if (nl) *nl = '\0';
+                if (p[0] && strncmp(p, "//@alias ", 9) != 0) {
+                    sb_adds(&out, p);
+                    sb_adds(&out, "\n");
+                }
+                if (!nl) break;
+                p = nl + 1;
+            }
+        }
+        if (mods.d) sb_adds(&out, mods.d);
+        if (body.d) sb_adds(&out, body.d);
+        free(body.d);
+        free(prelude.d);
+        free(mods.d);
+        c->depth--;
+        return out.d ? out.d : strdup("");
+    }
+}
+
+char *gt_front_expand_imports(const char *name, const char *src, int *errors) {
+    ImpCtx c;
+    char *dir;
+    char *out;
+    memset(&c, 0, sizeof(c));
+    dir = imp_dir_of(name ? name : ".");
+    out = imp_process(&c, name ? name : "<source>", src, dir);
+    free(dir);
+    imp_ctx_free(&c);
+    if (errors) *errors = c.errors;
+    if (c.errors) {
+        free(out);
+        return NULL;
+    }
+    return out;
 }
 
 int gt_front_check_source(const char *name, const char *src) {
