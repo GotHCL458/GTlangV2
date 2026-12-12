@@ -199,6 +199,63 @@ static uint8_t closure_ret_ty(uint8_t t) {
 
 static bool closure_compat(uint8_t a, uint8_t b) { return is_closure_ty(a) && is_closure_ty(b); }
 
+/* ---------------- trait / impl 表（dyn 动态分发） ---------------- */
+typedef struct TraitDef {
+    char *name;
+    char **methods;
+    uint32_t nmethods;
+} TraitDef;
+
+typedef struct ImplDef {
+    int trait;      /* g_traits 下标，-1 表示固有 impl */
+    int struct_idx; /* lo->structs 下标 */
+} ImplDef;
+
+static TraitDef *g_traits;
+static uint32_t g_ntraits;
+static ImplDef *g_impls;
+static uint32_t g_nimpls;
+
+static void reset_traits(void) {
+    uint32_t i, k;
+    for (i = 0; i < g_ntraits; i++) {
+        free(g_traits[i].name);
+        for (k = 0; k < g_traits[i].nmethods; k++) free(g_traits[i].methods[k]);
+        free(g_traits[i].methods);
+    }
+    free(g_traits);
+    g_traits = NULL;
+    g_ntraits = 0;
+    free(g_impls);
+    g_impls = NULL;
+    g_nimpls = 0;
+}
+
+static int find_trait_idx(const char *name) {
+    uint32_t i;
+    if (!name) return -1;
+    for (i = 0; i < g_ntraits; i++) {
+        if (strcmp(g_traits[i].name, name) == 0) return (int)i;
+    }
+    return -1;
+}
+
+/* kind 5 = dyn trait 对象：两个槽 [对象块指针, impl 下标] */
+static bool is_dyn_ty(uint8_t t) {
+    TupleDef *td = tuple_def_of_ty(t);
+    return td && td->kind == 5;
+}
+
+static int dyn_trait_idx(uint8_t t) {
+    TupleDef *td = tuple_def_of_ty(t);
+    return td && td->kind == 5 && td->n >= 1 ? (int)td->etys[0] : -1;
+}
+
+static uint8_t make_dyn_ty(int trait_idx) {
+    uint8_t et = (uint8_t)trait_idx;
+    return ensure_agg_ty(5, &et, 1);
+}
+
 static uint8_t make_closure_ty(uint32_t nparams, uint8_t ret) {
     uint8_t et[2];
     et[0] = (uint8_t)nparams;
@@ -262,6 +319,12 @@ static void ty_name_into(Lo *lo, uint8_t t, char *buf, size_t cap) {
         }
         if (td->kind == 4) {
             snprintf(buf, cap, "fn");
+            return;
+        }
+        if (td->kind == 5) {
+            int ti = td->n >= 1 ? (int)td->etys[0] : -1;
+            if (ti >= 0 && (uint32_t)ti < g_ntraits) snprintf(buf, cap, "dyn %s", g_traits[ti].name);
+            else snprintf(buf, cap, "dyn ?");
             return;
         }
         if (td->kind == 1) {
@@ -583,6 +646,14 @@ static uint8_t resolve_type(Lo *lo, uint8_t ty, const char *name, uint16_t line,
     if (ty == ATY_F64 || ty == ATY_F32) g_used_floats = 1;
     if (!name) return ty;
     if (strcmp(name, "fn") == 0) return make_closure_ty(0, ATY_UNKNOWN);
+    if (strncmp(name, "dyn ", 4) == 0 || strncmp(name, "dyn_", 4) == 0) {
+        int ti = find_trait_idx(name + 4);
+        if (ti < 0) {
+            lerr(lo, line, col, "E004", "未定义的 trait `%s`", name + 4);
+            return ATY_UNKNOWN;
+        }
+        return make_dyn_ty(ti);
+    }
     if (name[0] == '(') return resolve_tuple_name(lo, name, line, col);
     if (strcmp(name, "Result") == 0 || strncmp(name, "Result[", 7) == 0) {
         idx = find_enum_idx(lo, "Result");
@@ -2429,6 +2500,44 @@ static int32_t call_str_builtin(Lo *lo, AstExpr *e, uint8_t *ty, const char *sym
     return call_rt3(lo, sym, a[0], a[1], a[2]);
 }
 
+/* 把结构体值装箱为 dyn 句柄：堆块 [对象块指针, impl 下标] */
+static int32_t pack_agg(Lo *lo, int32_t v, uint8_t ty, uint32_t srcslots);
+static int32_t box_dyn(Lo *lo, int32_t v, uint8_t srcty, uint8_t dyn_ty, uint16_t line, uint16_t col) {
+    int ti = dyn_trait_idx(dyn_ty);
+    int implid = -1;
+    uint32_t i;
+    int32_t obj, sz, buf, imp;
+    GtOperand st[2];
+    if (!ATY_IS_STRUCT(srcty)) {
+        lerr(lo, line, col, "E203", "dyn 装箱要求结构体，实际是 %s", ty_name(lo, srcty));
+        return v;
+    }
+    for (i = 0; i < g_nimpls; i++) {
+        if (g_impls[i].trait == ti && g_impls[i].struct_idx == (int)(srcty - ATY_STRUCT_BASE)) {
+            implid = (int)i;
+            break;
+        }
+    }
+    if (implid < 0) {
+        lerr(lo, line, col, "E203", "类型 %s 没有实现 trait `%s`",
+             ty_name(lo, srcty), ti >= 0 ? g_traits[ti].name : "?");
+        return v;
+    }
+    obj = pack_agg(lo, v, srcty, ty_slots(lo, srcty));
+    sz = new_vreg(lo);
+    emit_move_imm(lo, sz, 16);
+    buf = call_rt1(lo, "gt_alloc", sz);
+    st[0] = gt_op_mem(buf, -1, 1, 0, 8);
+    st[1] = gt_op_vreg(obj, 8);
+    emit(lo, GT_OP_STORE, st, 2);
+    imp = new_vreg(lo);
+    emit_move_imm(lo, imp, implid);
+    st[0] = gt_op_mem(buf, -1, 1, 8, 8);
+    st[1] = gt_op_vreg(imp, 8);
+    emit(lo, GT_OP_STORE, st, 2);
+    return buf;
+}
+
 /* 聚合实参打包：槽位写入堆块，传块指针（与形参侧解包约定配对） */
 static int32_t pack_agg(Lo *lo, int32_t v, uint8_t ty, uint32_t srcslots) {
     uint32_t slots = ty_slots(lo, ty), k;
@@ -2470,7 +2579,9 @@ static int32_t emit_call_ready(Lo *lo, FnSig *sig, int32_t *vals, uint8_t *tys, 
     for (i = 0; i < total && i < 7; i++) {
         uint8_t want = i < sig->nparams ? sig->ptypes[i] : ATY_UNKNOWN;
         int32_t v = vals[i];
-        if (is_multi_ty(want)) {
+        if (is_dyn_ty(want) && ATY_IS_STRUCT(tys[i])) {
+            v = box_dyn(lo, v, tys[i], want, line, col);
+        } else if (is_multi_ty(want)) {
             if (tys[i] != ATY_UNKNOWN && tys[i] != want && !enum_family_compat(lo, want, tys[i])) {
                 lerr(lo, line, col, "E602", "参数 %u 期望 %s，实际 %s", (unsigned)(i + 1), ty_name(lo, want),
                      ty_name(lo, tys[i]));
@@ -2573,6 +2684,110 @@ static bool is_std_module(const char *n) {
         if (strcmp(n, mods[i]) == 0) return true;
     }
     return false;
+}
+
+/* dyn 方法调用：按 impl 下标分支，解包对象后调用具体类型的方法 */
+static int32_t lower_dyn_method(Lo *lo, AstExpr *e, int32_t h, uint8_t dt, uint8_t *ty) {
+    int ti = dyn_trait_idx(dt);
+    const char *mname = e->u.call.callee->u.field.name;
+    int32_t obj = new_vreg(lo), imp = new_vreg(lo), out = new_vreg(lo);
+    uint32_t i, k, nargs = e->u.call.nargs;
+    int32_t avals[6];
+    uint8_t atys[6];
+    PList end_pl;
+    uint8_t ret_ty = ATY_UNKNOWN;
+    int found = 0;
+    GtOperand ld[2];
+    emit_move_imm(lo, out, 0);
+    ld[0] = gt_op_vreg(obj, 8);
+    ld[1] = gt_op_mem(h, -1, 1, 0, 8);
+    emit(lo, GT_OP_LOAD, ld, 2);
+    ld[0] = gt_op_vreg(imp, 8);
+    ld[1] = gt_op_mem(h, -1, 1, 8, 8);
+    emit(lo, GT_OP_LOAD, ld, 2);
+    if (nargs > 6) {
+        lerr(lo, e->line, e->col, "E601", "dyn 方法最多支持 6 个实参");
+        nargs = 6;
+    }
+    for (i = 0; i < nargs; i++) {
+        atys[i] = ATY_UNKNOWN;
+        avals[i] = lower_expr(lo, e->u.call.args[i], &atys[i]);
+    }
+    memset(&end_pl, 0, sizeof(end_pl));
+    for (i = 0; i < g_nimpls; i++) {
+        StructDef *sd;
+        char qname[256];
+        FnSig *msig;
+        int32_t cmpv, cond;
+        PList next_pl;
+        uint32_t then_b;
+        if (g_impls[i].trait != ti) continue;
+        sd = &lo->structs[g_impls[i].struct_idx];
+        snprintf(qname, sizeof(qname), "%s.%s", sd->name, mname);
+        msig = find_sig(lo, qname);
+        if (!msig) {
+            lerr(lo, e->line, e->col, "E102", "类型 `%s` 未实现方法 `%s`", sd->name, mname);
+            continue;
+        }
+        if (msig->nparams != nargs + 1) {
+            lerr(lo, e->line, e->col, "E601", "方法 `%s` 需要 %u 个实参", qname, (unsigned)(msig->nparams - 1));
+            continue;
+        }
+        found = 1;
+        cmpv = new_vreg(lo);
+        emit_move_imm(lo, cmpv, (int64_t)i);
+        cond = lower_compare(lo, AB_EQ, imp, cmpv);
+        memset(&next_pl, 0, sizeof(next_pl));
+        then_b = mkblock(lo);
+        emit_jcc_pending(lo, GT_CC_E, cond, &next_pl);
+        gb(lo, then_b);
+        {
+            uint8_t sty = (uint8_t)(ATY_STRUCT_BASE + g_impls[i].struct_idx);
+            uint32_t sslots = ty_slots(lo, sty);
+            int32_t base = alloc_fields(lo, sslots);
+            int32_t vals[8];
+            uint8_t tys[8];
+            uint32_t t;
+            uint8_t rty = ATY_UNKNOWN;
+            int32_t rv;
+            for (k = 0; k < sslots; k++) {
+                ld[0] = gt_op_vreg(base + (int32_t)k, 8);
+                ld[1] = gt_op_mem(obj, -1, 1, (int32_t)(k * 8), 8);
+                emit(lo, GT_OP_LOAD, ld, 2);
+            }
+            vals[0] = base;
+            tys[0] = sty;
+            for (t = 0; t < nargs; t++) {
+                vals[t + 1] = avals[t];
+                tys[t + 1] = atys[t];
+            }
+            rv = emit_call_ready(lo, msig, vals, tys, nargs + 1, &rty, e->line, e->col);
+            if (is_multi_ty(rty)) {
+                lerr(lo, e->line, e->col, "E603", "dyn 方法暂不支持聚合返回值");
+            } else {
+                emit_move(lo, out, rv);
+            }
+            ret_ty = rty;
+        }
+        emit_jmp_pending(lo, &end_pl);
+        {
+            uint32_t nb = mkblock(lo);
+            plist_patch(lo, &next_pl, nb);
+            gb(lo, nb);
+        }
+    }
+    if (!found) {
+        lerr(lo, e->line, e->col, "E102", "trait `%s` 没有方法 `%s` 的可调用实现", ti >= 0 ? g_traits[ti].name : "?",
+             mname);
+    }
+    if (!lo->cur_term) emit_jmp_pending(lo, &end_pl);
+    {
+        uint32_t end_b = mkblock(lo);
+        plist_patch(lo, &end_pl, end_b);
+        gb(lo, end_b);
+    }
+    *ty = ret_ty;
+    return out;
 }
 
 static int32_t lower_call(Lo *lo, AstExpr *e, uint8_t *ty) {
@@ -3172,6 +3387,7 @@ static int32_t lower_call(Lo *lo, AstExpr *e, uint8_t *ty) {
         FnSig *msig;
         int32_t pv[1];
         uint8_t pt[1];
+        if (is_dyn_ty(bt)) return lower_dyn_method(lo, e, base, bt, ty);
         if (!sd) {
             lerr(lo, fe->line, fe->col, "E203", "方法调用要求结构体，实际是 %s", ty_name(lo, bt));
             *ty = ATY_UNKNOWN;
@@ -4095,6 +4311,18 @@ static int32_t lower_expr(Lo *lo, AstExpr *e, uint8_t *out_ty) {
         return lower_closure(lo, e, out_ty);
     case AX_OPTCHAIN:
         return lower_optchain(lo, e, out_ty);
+    case AX_DYNBOX: {
+        uint8_t it = ATY_UNKNOWN;
+        int ti = find_trait_idx(e->u.dynbox.traitname);
+        int32_t v = lower_expr(lo, e->u.dynbox.e, &it);
+        if (ti < 0) {
+            lerr(lo, e->line, e->col, "E004", "未定义的 trait `%s`", e->u.dynbox.traitname);
+            *out_ty = ATY_UNKNOWN;
+            return v;
+        }
+        *out_ty = make_dyn_ty(ti);
+        return box_dyn(lo, v, it, *out_ty, e->line, e->col);
+    }
     case AX_BLOCK: {
         push_scope(lo);
         {
@@ -4587,6 +4815,10 @@ static void assign_var_from(Lo *lo, const char *name, uint16_t line, uint16_t co
         lerr(lo, line, col, "E204", "不可变变量 `%s` 不能赋值", name);
         return;
     }
+    if (is_dyn_ty(v->ty) && ATY_IS_STRUCT(vt)) {
+        val = box_dyn(lo, val, vt, v->ty, line, col);
+        vt = v->ty;
+    }
     if (is_multi_ty(v->ty)) {
         uint32_t i, slots = ty_slots(lo, v->ty);
         uint32_t sslots = vt != ATY_UNKNOWN ? ty_slots(lo, vt) : slots;
@@ -4813,7 +5045,7 @@ static void lower_let(Lo *lo, AstStmt *s) {
     int32_t v = lower_expr(lo, s->u.let.init, &init_ty);
     uint8_t ty = decl != ATY_UNKNOWN ? decl : (init_ty != ATY_UNKNOWN ? init_ty : ATY_I64);
     if (decl != ATY_UNKNOWN && init_ty != ATY_UNKNOWN && decl != init_ty && !closure_compat(decl, init_ty) &&
-        !enum_family_compat(lo, decl, init_ty)) {
+        !enum_family_compat(lo, decl, init_ty) && !(is_dyn_ty(decl) && ATY_IS_STRUCT(init_ty))) {
         int ok = 0;
         int32_t cv = coerce_num(lo, v, init_ty, decl, &ok);
         if (ok) {
@@ -4823,6 +5055,10 @@ static void lower_let(Lo *lo, AstStmt *s) {
             lerr(lo, s->line, s->col, "E202", "变量 `%s` 声明为 %s，初始值是 %s", s->u.let.name,
                  ty_name(lo, decl), ty_name(lo, init_ty));
         }
+    }
+    if (is_dyn_ty(decl) && ATY_IS_STRUCT(init_ty)) {
+        v = box_dyn(lo, v, init_ty, decl, s->line, s->col);
+        init_ty = decl;
     }
     if (decl == ATY_VOID || init_ty == ATY_VOID) {
         lerr(lo, s->line, s->col, "E201", "变量 `%s` 不能是 void", s->u.let.name);
@@ -5098,7 +5334,7 @@ static void lower_stmt(Lo *lo, AstStmt *s) {
             v = lower_expr(lo, s->u.ret.value, &vt);
             if (lo->has_ret_ann && lo->ret_ty != ATY_VOID && lo->ret_ty != ATY_UNKNOWN && vt != ATY_UNKNOWN &&
                 vt != lo->ret_ty && !closure_compat(vt, lo->ret_ty) &&
-                !enum_family_compat(lo, vt, lo->ret_ty)) {
+                !enum_family_compat(lo, vt, lo->ret_ty) && !(is_dyn_ty(lo->ret_ty) && ATY_IS_STRUCT(vt))) {
                 int ok = 0;
                 int32_t cv = coerce_num(lo, v, vt, lo->ret_ty, &ok);
                 if (ok) {
@@ -5111,6 +5347,10 @@ static void lower_stmt(Lo *lo, AstStmt *s) {
             } else if (lo->has_ret_ann && lo->ret_ty != ATY_UNKNOWN && vt != lo->ret_ty && vt != ATY_UNKNOWN &&
                        enum_family_compat(lo, vt, lo->ret_ty)) {
                 v = widen_slots(lo, v, vt, lo->ret_ty);
+                vt = lo->ret_ty;
+            }
+            if (lo->has_ret_ann && is_dyn_ty(lo->ret_ty) && ATY_IS_STRUCT(vt)) {
+                v = box_dyn(lo, v, vt, lo->ret_ty, s->line, s->col);
                 vt = lo->ret_ty;
             }
         }
@@ -5202,7 +5442,8 @@ static GtFunc *lower_func(Lo *global, AstFunc *af, uint32_t idx) {
         if (!lo.cur_term) {
             if (rv >= 0 && bt != ATY_VOID) {
                 if (lo.has_ret_ann && lo.ret_ty != ATY_UNKNOWN && lo.ret_ty != ATY_VOID && bt != lo.ret_ty &&
-                    !closure_compat(bt, lo.ret_ty) && !enum_family_compat(&lo, bt, lo.ret_ty)) {
+                    !closure_compat(bt, lo.ret_ty) && !enum_family_compat(&lo, bt, lo.ret_ty) &&
+                    !(is_dyn_ty(lo.ret_ty) && ATY_IS_STRUCT(bt))) {
                     int ok = 0;
                     int32_t cv = coerce_num(&lo, rv, bt, lo.ret_ty, &ok);
                     if (ok) {
@@ -5215,6 +5456,10 @@ static GtFunc *lower_func(Lo *global, AstFunc *af, uint32_t idx) {
                 } else if (lo.has_ret_ann && lo.ret_ty != ATY_UNKNOWN && bt != lo.ret_ty &&
                            enum_family_compat(&lo, bt, lo.ret_ty)) {
                     rv = widen_slots(&lo, rv, bt, lo.ret_ty);
+                    bt = lo.ret_ty;
+                }
+                if (lo.has_ret_ann && is_dyn_ty(lo.ret_ty) && ATY_IS_STRUCT(bt)) {
+                    rv = box_dyn(&lo, rv, bt, lo.ret_ty, af->line, 1);
                     bt = lo.ret_ty;
                 }
                 emit_exit_handlers(&lo);
@@ -5267,6 +5512,30 @@ static void collect_enums(Lo *g, const AstProgram *prog) {
                 g->errors++;
             }
         }
+    }
+}
+
+/* trait 与 impl：建立 dyn 动态分发表（需在结构体登记之后调用） */
+static void collect_traits(Lo *g, const AstProgram *prog) {
+    uint32_t i, k;
+    for (i = 0; i < prog->ntraits; i++) {
+        const AstTrait *at = prog->traits[i];
+        g_traits = (TraitDef *)gt_xrealloc(g_traits, sizeof(TraitDef) * (g_ntraits + 1));
+        g_traits[g_ntraits].name = gt_xstrdup(at->name);
+        g_traits[g_ntraits].nmethods = at->nmethods;
+        g_traits[g_ntraits].methods = (char **)gt_xcalloc(at->nmethods ? at->nmethods : 1, sizeof(char *));
+        for (k = 0; k < at->nmethods; k++) g_traits[g_ntraits].methods[k] = gt_xstrdup(at->methods[k]);
+        g_ntraits++;
+    }
+    for (i = 0; i < prog->nimpls; i++) {
+        const AstImpl *im = prog->impls[i];
+        int si = find_struct_idx(g, im->type_name);
+        int ti = im->trait_name ? find_trait_idx(im->trait_name) : -1;
+        if (si < 0) continue; /* 只为结构体建立 dyn 表 */
+        g_impls = (ImplDef *)gt_xrealloc(g_impls, sizeof(ImplDef) * (g_nimpls + 1));
+        g_impls[g_nimpls].trait = ti;
+        g_impls[g_nimpls].struct_idx = si;
+        g_nimpls++;
     }
 }
 
@@ -5514,6 +5783,7 @@ GtFunc **gt_front_lower_source(const char *name, const char *src, uint32_t *out_
     reset_strs();
     reset_tuples();
     reset_closures();
+    reset_traits();
     memset(&toks, 0, sizeof(toks));
     if (!gt_lex_all(name, src, &toks, &lex_errors)) {
         if (errors) *errors = lex_errors;
@@ -5531,6 +5801,7 @@ GtFunc **gt_front_lower_source(const char *name, const char *src, uint32_t *out_
     memset(&g, 0, sizeof(g));
     g.srcname = name ? name : "<source>";
     collect_structs(&g, prog);
+    collect_traits(&g, prog);
     collect_enums(&g, prog);
     install_builtin_enums(&g);
     collect_struct_fields(&g, prog);

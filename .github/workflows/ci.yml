@@ -173,6 +173,13 @@ jobs:
           test "$(/tmp/sl64)" = "$expect"
           ./build/gtc build tests/gt/stdlib.gt --target=i686-linux -o /tmp/sl32
           test "$(/tmp/sl32)" = "$expect"
+      - name: trait 对象与动态分发（Linux 原生输出断言）
+        run: |
+          expect="$(printf '圆\n12.5664\n矩形\n12\n28.2743\n圆\n4\n圆')"
+          ./build/gtc build tests/gt/dyn.gt --target=x86_64-linux -o /tmp/dyn64
+          test "$(/tmp/dyn64)" = "$expect"
+          ./build/gtc build tests/gt/dyn.gt --target=i686-linux -o /tmp/dyn32
+          test "$(/tmp/dyn32)" = "$expect"
       - name: C 互操作（内嵌 TCC 目标文件 + LIR，原生运行）
         run: |
           printf 'int gt_add(int a,int b){return a+b;}\n' > /tmp/gtadd.c
@@ -383,6 +390,14 @@ jobs:
           test "$(./sl64.exe)" = "$expect"
           ./build/gtc.exe build tests/gt/stdlib.gt --target=i686-win32 -o sl32.exe
           test "$(./sl32.exe)" = "$expect"
+      - name: trait 对象与动态分发（PE32+/PE32 原生输出断言）
+        shell: bash
+        run: |
+          expect="$(printf '圆\n12.5664\n矩形\n12\n28.2743\n圆\n4\n圆')"
+          ./build/gtc.exe build tests/gt/dyn.gt --target=x86_64-win64 -o dyn64.exe
+          test "$(./dyn64.exe)" = "$expect"
+          ./build/gtc.exe build tests/gt/dyn.gt --target=i686-win32 -o dyn32.exe
+          test "$(./dyn32.exe)" = "$expect"
       - name: C 互操作（内嵌 TCC/COFF + LIR，原生运行）
         shell: bash
         run: |

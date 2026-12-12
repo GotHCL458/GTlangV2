@@ -1,0 +1,53 @@
+// trait 对象与 dyn 动态分发：自动装箱 / 显式装箱 / 返回值装箱
+trait 形状 {
+    fn 面积(self) -> f64
+    fn 名称(self) -> str
+}
+
+struct 圆 {
+    r: f64
+}
+
+struct 矩形 {
+    w: f64,
+    h: f64
+}
+
+impl 形状 for 圆 {
+    fn 面积(self) -> f64 { 3.14159 * self.r * self.r }
+    fn 名称(self) -> str { "圆" }
+}
+
+impl 形状 for 矩形 {
+    fn 面积(self) -> f64 { self.w * self.h }
+    fn 名称(self) -> str { "矩形" }
+}
+
+fn 打印面积(s: dyn 形状) {
+    put(s.名称())
+    put(s.面积())
+}
+
+fn 造(宽: f64) -> dyn 形状 {
+    if 宽 > 10.0 {
+        return 圆 { r: 宽 }
+    }
+    矩形 { w: 宽, h: 2.0 }
+}
+
+fn main() {
+    a := 圆 { r: 2.0 }
+    b := 矩形 { w: 3.0, h: 4.0 }
+    打印面积(a)
+    打印面积(b)
+
+    d := dyn 形状(圆 { r: 3.0 })
+    put(d.面积())
+    put(d.名称())
+
+    e := 造(2.0)
+    put(e.面积())
+    e = 造(20.0)
+    put(e.名称())
+}
+

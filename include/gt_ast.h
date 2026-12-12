@@ -175,6 +175,7 @@ typedef enum AstExprKind {
     AX_CLOSURE,
     AX_BLOCK,
     AX_OPTCHAIN,
+    AX_DYNBOX,
     AX_ERROR
 } AstExprKind;
 
@@ -347,6 +348,10 @@ typedef struct AstExpr {
             struct AstExpr *base;
             char *name;
         } optc;
+        struct {
+            char *traitname;
+            struct AstExpr *e;
+        } dynbox;
     } u;
 } AstExpr;
 
@@ -550,6 +555,19 @@ typedef struct AstEnum {
     uint16_t line;
 } AstEnum;
 
+typedef struct AstTrait {
+    char *name;
+    char **methods;
+    uint32_t nmethods;
+    uint16_t line;
+} AstTrait;
+
+typedef struct AstImpl {
+    char *trait_name; /* 固有 impl 为 NULL */
+    char *type_name;
+    uint16_t line;
+} AstImpl;
+
 typedef struct AstProgram {
     AstFunc **funcs;
     uint32_t nfuncs;
@@ -559,6 +577,10 @@ typedef struct AstProgram {
     uint32_t nstructs;
     AstEnum **enums;
     uint32_t nenums;
+    AstTrait **traits;
+    uint32_t ntraits;
+    AstImpl **impls;
+    uint32_t nimpls;
 } AstProgram;
 
 AstProgram *gt_parse_program(const char *name, const GtTokens *toks, int *errors);

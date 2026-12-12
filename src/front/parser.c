@@ -365,6 +365,15 @@ static AstType parse_type(Ps *p, char **out_name) {
         if (out_name) *out_name = dup_text("map[?,?]");
         return ATY_OTHER;
     }
+    if (strcmp(t->text, "dyn") == 0 && peek(p, 1)->kind == GT_TK_IDENT) {
+        /* dyn Trait 胖指针类型 */
+        char buf[160];
+        advance(p);
+        snprintf(buf, sizeof(buf), "dyn %s", cur(p)->text);
+        advance(p);
+        if (out_name) *out_name = dup_text(buf);
+        return ATY_OTHER;
+    }
     advance(p);
     if (strcmp(t->text, "i64") == 0 || strcmp(t->text, "int") == 0 || strcmp(t->text, "i8") == 0 ||
         strcmp(t->text, "i16") == 0 || strcmp(t->text, "i32") == 0 || strcmp(t->text, "u8") == 0 ||
@@ -699,6 +708,20 @@ static AstExpr *parse_primary(Ps *p) {
         e = new_expr(AX_IDENT, t->line, t->col);
         e->u.ident.name = dup_text(t->text);
         advance(p);
+        if (strcmp(e->u.ident.name, "dyn") == 0 && at(p, GT_TK_IDENT) && peek(p, 1)->kind == GT_TK_LPAREN) {
+            /* dyn Trait(expr) 显式装箱 */
+            AstExpr *box = new_expr(AX_DYNBOX, t->line, t->col);
+            AstExpr *arg;
+            box->u.dynbox.traitname = dup_text(cur(p)->text);
+            advance(p); /* Trait */
+            advance(p); /* ( */
+            arg = parse_expr(p, 0);
+            if (!arg) return NULL;
+            if (!expect(p, GT_TK_RPAREN, ")")) return NULL;
+            box->u.dynbox.e = arg;
+            free_expr(e);
+            return box;
+        }
         return e;
     }
     case GT_TK_FLOAT: {
@@ -2277,14 +2300,30 @@ static void parse_impl(Ps *p) {
     tyname = dup_text(cur(p)->text);
     advance(p);
     if (accept(p, GT_TK_FOR)) {
+        char *traitname = tyname;
         if (!at(p, GT_TK_IDENT)) {
             perr(p, cur(p), "for 后期望类型名");
             free(tyname);
             return;
         }
-        free(tyname);
         tyname = dup_text(cur(p)->text);
         advance(p);
+        {
+            AstImpl *im = (AstImpl *)gt_xcalloc(1, sizeof(AstImpl));
+            im->trait_name = traitname;
+            im->type_name = dup_text(tyname);
+            im->line = cur(p)->line;
+            p->prog->impls =
+                (AstImpl **)gt_xrealloc(p->prog->impls, sizeof(AstImpl *) * (p->prog->nimpls + 1));
+            p->prog->impls[p->prog->nimpls++] = im;
+        }
+    } else {
+        AstImpl *im = (AstImpl *)gt_xcalloc(1, sizeof(AstImpl));
+        im->trait_name = NULL;
+        im->type_name = dup_text(tyname);
+        im->line = cur(p)->line;
+        p->prog->impls = (AstImpl **)gt_xrealloc(p->prog->impls, sizeof(AstImpl *) * (p->prog->nimpls + 1));
+        p->prog->impls[p->prog->nimpls++] = im;
     }
     if (!expect(p, GT_TK_LBRACE, "{")) {
         free(tyname);
@@ -2331,17 +2370,34 @@ static void parse_impl(Ps *p) {
     free(tyname);
 }
 
-/* trait 块：解析并忽略（trait 对象/动态分发暂不生成代码） */
+/* trait 块：记录 trait 名与方法签名（用于 dyn 动态分发表） */
 static void parse_trait(Ps *p) {
     int depth = 0;
+    AstTrait *tr;
     advance(p); /* trait */
-    if (at(p, GT_TK_IDENT)) advance(p);
+    if (!at(p, GT_TK_IDENT)) return;
+    tr = (AstTrait *)gt_xcalloc(1, sizeof(AstTrait));
+    tr->name = dup_text(cur(p)->text);
+    tr->line = cur(p)->line;
+    advance(p);
+    p->prog->traits = (AstTrait **)gt_xrealloc(p->prog->traits, sizeof(AstTrait *) * (p->prog->ntraits + 1));
+    p->prog->traits[p->prog->ntraits++] = tr;
     if (accept(p, GT_TK_COLON)) {
         while (at(p, GT_TK_IDENT) || at(p, GT_TK_COMMA)) advance(p);
     }
     if (!expect(p, GT_TK_LBRACE, "{")) return;
     depth = 1;
     while (!at(p, GT_TK_EOF) && depth > 0) {
+        if (at(p, GT_TK_FN) && depth == 1) {
+            advance(p);
+            if (at(p, GT_TK_IDENT)) {
+                tr->methods =
+                    (char **)gt_xrealloc(tr->methods, sizeof(char *) * (tr->nmethods + 1));
+                tr->methods[tr->nmethods++] = dup_text(cur(p)->text);
+                advance(p);
+            }
+            continue;
+        }
         if (at(p, GT_TK_LBRACE)) depth++;
         else if (at(p, GT_TK_RBRACE)) depth--;
         advance(p);
@@ -2689,6 +2745,10 @@ static void free_expr(AstExpr *e) {
         free_expr(e->u.optc.base);
         free(e->u.optc.name);
         break;
+    case AX_DYNBOX:
+        free(e->u.dynbox.traitname);
+        free_expr(e->u.dynbox.e);
+        break;
     case AX_CLOSURE:
         {
             AstFunc *f = e->u.clos;
@@ -2765,5 +2825,21 @@ void gt_ast_program_free(AstProgram *prog) {
         free(en);
     }
     free(prog->enums);
+    for (i = 0; i < prog->ntraits; i++) {
+        AstTrait *tr = prog->traits[i];
+        uint32_t k;
+        free(tr->name);
+        for (k = 0; k < tr->nmethods; k++) free(tr->methods[k]);
+        free(tr->methods);
+        free(tr);
+    }
+    free(prog->traits);
+    for (i = 0; i < prog->nimpls; i++) {
+        AstImpl *im = prog->impls[i];
+        free(im->trait_name);
+        free(im->type_name);
+        free(im);
+    }
+    free(prog->impls);
     free(prog);
 }

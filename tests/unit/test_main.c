@@ -1069,6 +1069,15 @@ static void test_front_check(void) {
                                 " p := mem_alloc(8)\n mem_store_i64(p, 0, 5)\n put(mem_load_i64(p, 0))\n"
                                 " h := sb_new()\n sb_push(h, \"a\")\n sb_push_int(h, 1)\n put(sb_finish(h))\n"
                                 " return 0 }\n") == 0);
+    CHECK(gt_front_check_source("dyn.gt",
+                                "trait S { fn area(self) -> f64 }\n"
+                                "struct C { r: f64 }\n"
+                                "impl S for C { fn area(self) -> f64 { 3.0 * self.r } }\n"
+                                "fn show(x: dyn S) { put(x.area()) }\n"
+                                "fn make() -> dyn S { C { r: 2.0 } }\n"
+                                "fn main() -> i64 { a := C { r: 1.0 }\n show(a)\n"
+                                " d := dyn S(C { r: 2.0 })\n put(d.area())\n"
+                                " e := make()\n put(e.area())\n return 0 }\n") == 0);
 }
 
 static void test_front_build(void) {

@@ -229,6 +229,17 @@ if [[ "$stdlib_out" != "$stdlib_expect" ]]; then
 fi
 rm -f "./build/stdlib_demo${EXE}"
 
+echo "[test] frontend dyn (trait 对象/动态分发/自动装箱/返回值装箱)"
+"./build/gtc${EXE}" build tests/gt/dyn.gt -o "./build/dyn_demo${EXE}"
+dyn_out="$("./build/dyn_demo${EXE}")"
+dyn_expect="$(printf '圆\n12.5664\n矩形\n12\n28.2743\n圆\n4\n圆')"
+if [[ "$dyn_out" != "$dyn_expect" ]]; then
+  echo "[test] FAIL: dyn 输出不匹配" >&2
+  printf '%s\n' "$dyn_out" >&2
+  exit 1
+fi
+rm -f "./build/dyn_demo${EXE}"
+
 echo "[test] embedded tcc assertion"
 if [[ -f vendor/tinycc/libtcc.a ]]; then
   grep -q "TinyCC" <<<"$doctor_out" || { echo "[test] FAIL: embedded tcc expected but not reported" >&2; exit 1; }
