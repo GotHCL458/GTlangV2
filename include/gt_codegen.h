@@ -15,4 +15,9 @@ void gt_rt_add_start(GtObject *obj, const GtAbi *abi, const char *entry);
 /* 底层输出：__gt_write(ptr, len)；Windows 走 GetStdHandle/WriteFile，Linux 走 write 系统调用。 */
 void gt_rt_add_write(GtObject *obj, const GtAbi *abi);
 
+/* 裸机目标（x86_64-none / i686-none）：一次性并入
+ *   _start（32 位带 Multiboot v1 头）、串口版 __gt_write、__gt_exit（cli/hlt），
+ *   以及端口 IO 与 CPU 控制内建 __gt_outb/__gt_inb/__gt_cli/__gt_sti/__gt_hlt。 */
+void gt_rt_add_bare(GtObject *obj, int bits);
+
 #endif /* GT_CODEGEN_H */

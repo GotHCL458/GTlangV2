@@ -494,7 +494,11 @@ char *gt_front_expand_imports(const char *name, const char *src, int *errors) {
 int gt_front_check_source(const char *name, const char *src) {
     int errors = 0;
     uint32_t n = 0, i;
-    GtFunc **funcs = gt_front_lower_source(name, src, &n, &errors);
+    GtFunc **funcs;
+
+    /* 检查阶段并不知道目标，裸机内建按宽松处理（build 时按目标严格判定） */
+    gt_front_set_bare(true);
+    funcs = gt_front_lower_source(name, src, &n, &errors);
 
     if (!funcs) return errors ? errors : 1;
     for (i = 0; i < n; i++) {
@@ -513,16 +517,28 @@ int gt_front_build_source(const char *name, const char *src, const char *target_
                           char *err, size_t errcap) {
     int errors = 0;
     uint32_t n = 0;
-    GtFunc **funcs = gt_front_lower_source(name, src, &n, &errors);
+    GtFunc **funcs;
     const GtAbi *abi;
-    bool win, is_linux, bits32;
+    bool win, is_linux, bits32, bare;
     GtObject *obj;
     const char *entry;
     const char *tid;
+    const char *tcc_tid;
     char *csrc;
     char *objpath;
     GtObject *rt;
     int rc;
+
+    tid = target_id ? target_id : gt_platform()->host_target;
+    bare = (strstr(tid, "-none") != NULL);
+    abi = gt_abi_for_target(tid);
+    win = (abi->kind == GT_ABI_WIN64 || abi->kind == GT_ABI_WIN32);
+    is_linux = !win;
+    bits32 = (abi->bits == 32);
+
+    /* 裸机目标需要在降级前打开裸机内建（outb/inb/cli/sti/hlt） */
+    gt_front_set_bare(bare);
+    funcs = gt_front_lower_source(name, src, &n, &errors);
 
     if (!funcs) {
         if (err && errcap) snprintf(err, errcap, "前端错误（%d 个）\n", errors);
@@ -534,22 +550,23 @@ int gt_front_build_source(const char *name, const char *src, const char *target_
         if (err && errcap) snprintf(err, errcap, "缺少入口函数 main\n");
         return -1;
     }
-    abi = gt_abi_for_target(target_id ? target_id : gt_platform()->host_target);
-    win = (abi->kind == GT_ABI_WIN64 || abi->kind == GT_ABI_WIN32);
-    is_linux = !win;
-    bits32 = (abi->bits == 32);
-    tid = target_id ? target_id : gt_platform()->host_target;
 
     /* 唯一后端：LIR → C → 内嵌 TCC（四目标各一份）→ 自带链接器。
-     * 运行时桩（__gt_write/__gt_exit/__gt_start/_start）由内嵌 NASM 汇编后并入。 */
+     * 运行时桩（__gt_write/__gt_exit/__gt_start/_start）由内嵌 NASM 汇编后并入。
+     * 裸机目标复用对应位宽的 ELF 版 TCC 生成对象，再叠加裸机运行时并以低地址链接。 */
     if (!gt_tcc_backend_available() || (strcmp(tid, "x86_64-win64") != 0 && strcmp(tid, "i686-win32") != 0 &&
-                                       strcmp(tid, "x86_64-linux") != 0 && strcmp(tid, "i686-linux") != 0)) {
-        gt_diag(GT_DIAG_ERROR, "%s:1:1: E004: 目标 `%s` 不可用（需要内嵌 TCC 的 C 后端，支持四目标）",
-                name ? name : "<source>", tid);
+                                       strcmp(tid, "x86_64-linux") != 0 && strcmp(tid, "i686-linux") != 0 &&
+                                       strcmp(tid, "x86_64-none") != 0 && strcmp(tid, "i686-none") != 0)) {
+        gt_diag(GT_DIAG_ERROR, "%s:1:1: E004: 目标 `%s` 不可用（需要内嵌 TCC 的 C 后端）", name ? name : "<source>",
+                tid);
         free_funcs(funcs, n);
         if (err && errcap) snprintf(err, errcap, "目标 %s 不可用\n", tid);
         return -1;
     }
+    tcc_tid = tid;
+    if (strcmp(tid, "x86_64-none") == 0) tcc_tid = "x86_64-linux";
+    else if (strcmp(tid, "i686-none") == 0) tcc_tid = "i686-linux";
+
     csrc = gt_cgen_source((const GtFunc *const *)funcs, n, (uint8_t)abi->bits);
     if (getenv("GT_DUMP_C")) {
         FILE *df = fopen("build/generated.c", "wb");
@@ -558,7 +575,7 @@ int gt_front_build_source(const char *name, const char *src, const char *target_
             fclose(df);
         }
     }
-    objpath = gt_tcc_compile_obj(csrc, tid, err, errcap);
+    objpath = gt_tcc_compile_obj(csrc, tcc_tid, err, errcap);
     gt_cgen_free(csrc);
     if (!objpath) {
         free_funcs(funcs, n);
@@ -575,6 +592,22 @@ int gt_front_build_source(const char *name, const char *src, const char *target_
         return -1;
     }
     gt_obj_add_section(rt, ".text", GT_SEC_TEXT, 16);
+    if (bare) {
+        /* 先放运行时（Multiboot 头必须在镜像最前 8KB），再把用户对象并入 */
+        gt_rt_add_bare(rt, abi->bits);
+        if (gt_obj_merge(rt, obj, err, errcap) != 0) {
+            gt_obj_free(rt);
+            gt_obj_free(obj);
+            return -1;
+        }
+        gt_obj_free(obj);
+        obj = rt;
+        entry = "_start";
+        rc = bits32 ? gt_elf_link32_at(obj, out_path, entry, 0x100000u, err, errcap)
+                    : gt_elf_link_at(obj, out_path, entry, 0x100000u, err, errcap);
+        gt_obj_free(obj);
+        return rc;
+    }
     gt_rt_add_exit(rt, abi);
     gt_rt_add_write(rt, abi);
     gt_rt_add_start(rt, abi, "main");

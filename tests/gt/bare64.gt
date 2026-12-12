@@ -1,0 +1,15 @@
+// 裸机系统（x86_64-none）：静态 ELF64 镜像，入口 _start，串口输出（COM1）。
+// 需要已进入 long mode 的 loader（例如自带 multiboot + long mode 切换的引导器）；
+// 这里验证 64 位裸机目标的代码生成、运行时桩与内建可用性。
+fn main() -> i64 {
+    put("gt-bare-64")
+    put(6 * 7)
+    outb(0x80, 0x41)
+    let v = inb(0x80)
+    if v >= 0 {
+        put("io-ok")
+    }
+    cli()
+    sti()
+    return 0
+}

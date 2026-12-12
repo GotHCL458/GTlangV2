@@ -210,7 +210,11 @@ static int cmd_build(int argc, char **argv) {
         return 1;
     }
     free(src);
-    printf("gtc: %s 已生成（%s，入口 main）\n", out, output_kind(target));
+    {
+        const char *tid = target ? target : gt_platform()->host_target;
+        const char *entry = strstr(tid, "win") ? "__gt_start" : "_start";
+        printf("gtc: %s 已生成（%s，入口 %s）\n", out, output_kind(target), entry);
+    }
     return 0;
 }
 

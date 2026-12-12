@@ -22,7 +22,8 @@ static void put_u16(GtBuf *b, uint16_t v) { gt_buf_u16(b, v); }
 static void put_u32(GtBuf *b, uint32_t v) { gt_buf_u32(b, v); }
 static void put_u64(GtBuf *b, uint64_t v) { gt_buf_u64(b, v); }
 
-int gt_elf_link(const GtObject *o, const char *path, const char *entry, char *err, size_t errcap) {
+static int elf_link_base(const GtObject *o, const char *path, const char *entry, uint32_t image_base, char *err,
+                         size_t errcap) {
     uint32_t n, i, r;
     GtBuf *buf[GT_MAX_SECTIONS];
     uint32_t vaddr[GT_MAX_SECTIONS];
@@ -55,7 +56,7 @@ int gt_elf_link(const GtObject *o, const char *path, const char *entry, char *er
     }
 
     /* 布局：RX 与 RW 两段 */
-    rx_base = ELF_BASE + TEXT_FILE_OFF;
+    rx_base = image_base + TEXT_FILE_OFF;
     for (i = 0; i < n; i++) {
         if (o->sections[i].flags & GT_SEC_TEXT) {
             secoff[i] = align_up(rx_cursor, 16);
@@ -64,7 +65,7 @@ int gt_elf_link(const GtObject *o, const char *path, const char *entry, char *er
         }
     }
     rx_size = rx_cursor;
-    rw_base = ELF_BASE + TEXT_FILE_OFF + align_up(rx_size, PAGE);
+    rw_base = image_base + TEXT_FILE_OFF + align_up(rx_size, PAGE);
     for (i = 0; i < n; i++) {
         if (!(o->sections[i].flags & GT_SEC_TEXT)) {
             secoff[i] = align_up(rw_cursor, 16);
@@ -110,6 +111,14 @@ int gt_elf_link(const GtObject *o, const char *path, const char *entry, char *er
             }
             disp = (int32_t)((int64_t)target + rel->addend - (int64_t)(site + 4));
             memcpy(buf[rel->section]->data + rel->offset, &disp, 4);
+        } else if (rel->kind == GT_RELOC_ABS32) {
+            /* R_X86_64_32/32S：低 4GB 内的绝对地址（裸机镜像基址 0x100000 即属此列） */
+            uint32_t va32 = (uint32_t)(target + (uint32_t)rel->addend);
+            if (rel->offset + 4 > buf[rel->section]->len) {
+                if (err && errcap) snprintf(err, errcap, "elf-link: ABS32 越界 %s\n", rel->sym);
+                goto done;
+            }
+            memcpy(buf[rel->section]->data + rel->offset, &va32, 4);
         } else {
             uint64_t va = (uint64_t)target + (uint64_t)rel->addend;
             if (rel->offset + 8 > buf[rel->section]->len) {
@@ -150,8 +159,8 @@ int gt_elf_link(const GtObject *o, const char *path, const char *entry, char *er
     put_u32(file, 1); /* PT_LOAD RX */
     put_u32(file, 5);
     put_u64(file, 0);
-    put_u64(file, ELF_BASE);
-    put_u64(file, ELF_BASE);
+    put_u64(file, image_base);
+    put_u64(file, image_base);
     put_u64(file, TEXT_FILE_OFF + rx_size);
     put_u64(file, TEXT_FILE_OFF + rx_size);
     put_u64(file, PAGE);
@@ -214,11 +223,33 @@ done:
     return rc;
 }
 
-/* ---------------- 静态 ELF32 链接器（i386，int 0x80） ---------------- */
+int gt_elf_link(const GtObject *o, const char *path, const char *entry, char *err, size_t errcap) {
+    return elf_link_base(o, path, entry, ELF_BASE, err, errcap);
+}
+
+int gt_elf_link_at(const GtObject *o, const char *path, const char *entry, uint32_t image_base, char *err,
+                   size_t errcap) {
+    return elf_link_base(o, path, entry, image_base, err, errcap);
+}
+
+/* ---------------- 静态 ELF32 链接器（i386） ---------------- */
 
 #define ELF32_BASE 0x08048000u
 
+static int elf_link32_base(const GtObject *o, const char *path, const char *entry, uint32_t image_base, char *err,
+                           size_t errcap);
+
 int gt_elf_link32(const GtObject *o, const char *path, const char *entry, char *err, size_t errcap) {
+    return elf_link32_base(o, path, entry, ELF32_BASE, err, errcap);
+}
+
+int gt_elf_link32_at(const GtObject *o, const char *path, const char *entry, uint32_t image_base, char *err,
+                     size_t errcap) {
+    return elf_link32_base(o, path, entry, image_base, err, errcap);
+}
+
+static int elf_link32_base(const GtObject *o, const char *path, const char *entry, uint32_t image_base, char *err,
+                           size_t errcap) {
     uint32_t n, i, r;
     GtBuf *buf[GT_MAX_SECTIONS];
     uint32_t vaddr[GT_MAX_SECTIONS];
@@ -250,7 +281,7 @@ int gt_elf_link32(const GtObject *o, const char *path, const char *entry, char *
         goto done;
     }
 
-    rx_base = ELF32_BASE + TEXT_FILE_OFF;
+    rx_base = image_base + TEXT_FILE_OFF;
     for (i = 0; i < n; i++) {
         if (o->sections[i].flags & GT_SEC_TEXT) {
             secoff[i] = align_up(rx_cursor, 16);
@@ -345,8 +376,8 @@ int gt_elf_link32(const GtObject *o, const char *path, const char *entry, char *
 
     put_u32(file, 1); /* PT_LOAD RX */
     put_u32(file, 0);
-    put_u32(file, ELF32_BASE);
-    put_u32(file, ELF32_BASE);
+    put_u32(file, image_base);
+    put_u32(file, image_base);
     put_u32(file, TEXT_FILE_OFF + rx_size);
     put_u32(file, TEXT_FILE_OFF + rx_size);
     put_u32(file, 5);

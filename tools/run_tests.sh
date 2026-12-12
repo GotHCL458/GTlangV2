@@ -359,6 +359,25 @@ if [[ "$asm32_out" != "$asm_expect" ]]; then
 fi
 rm -f "./build/asm32_demo${EXE}"
 
+echo "[test] bare-metal (i686-none 带 Multiboot 头 / x86_64-none)"
+"./build/gtc${EXE}" build tests/gt/bare.gt --target=i686-none -o "./build/bare32.elf"
+test -s "./build/bare32.elf" || { echo "[test] FAIL: 裸机 ELF32 未生成" >&2; exit 1; }
+od -An -tx1 -j 4096 -N 4 "./build/bare32.elf" | tr -d ' \n' | grep -q '02b0ad1b' || {
+  echo "[test] FAIL: 缺少 Multiboot v1 头（magic 0x1BADB002）" >&2
+  exit 1
+}
+"./build/gtc${EXE}" inspect "./build/bare32.elf" | grep -q "ELF32 可执行" || {
+  echo "[test] FAIL: 裸机镜像不是 ELF32 可执行" >&2
+  exit 1
+}
+"./build/gtc${EXE}" build tests/gt/bare64.gt --target=x86_64-none -o "./build/bare64.elf"
+test -s "./build/bare64.elf" || { echo "[test] FAIL: 裸机 ELF64 未生成" >&2; exit 1; }
+"./build/gtc${EXE}" inspect "./build/bare64.elf" | grep -q "ELF64 可执行" || {
+  echo "[test] FAIL: 裸机镜像不是 ELF64 可执行" >&2
+  exit 1
+}
+rm -f ./build/bare32.elf ./build/bare64.elf
+
 echo "[test] embedded tcc assertion"
 if [[ -f vendor/tinycc/libtcc.a ]]; then
   grep -q "TinyCC" <<<"$doctor_out" || { echo "[test] FAIL: embedded tcc expected but not reported" >&2; exit 1; }

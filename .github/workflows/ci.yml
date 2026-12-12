@@ -33,6 +33,21 @@ jobs:
           ./build/gtc build tests/gt/asm32.gt --target=i686-win32 -o /tmp/asm-win32.exe
           file /tmp/asm-win32.exe | grep -q "PE32"
           ./build/gtc inspect /tmp/asm-win.exe | grep -q "PE32+"
+      - name: 裸机系统（Multiboot 镜像 + QEMU 原生启动）
+        run: |
+          sudo apt-get install -y qemu-system-x86
+          ./build/gtc build tests/gt/bare.gt --target=i686-none -o /tmp/bare32.elf
+          ./build/gtc build tests/gt/bare64.gt --target=x86_64-none -o /tmp/bare64.elf
+          ./build/gtc inspect /tmp/bare32.elf | grep -q "ELF32 可执行"
+          ./build/gtc inspect /tmp/bare64.elf | grep -q "ELF64 可执行"
+          od -An -tx1 -j 4096 -N 4 /tmp/bare32.elf | tr -d ' \n' | grep -q 02b0ad1b
+          timeout 20 qemu-system-i386 -kernel /tmp/bare32.elf -display none -serial stdio -no-reboot \
+            > /tmp/bare32.out 2>&1 || true
+          cat /tmp/bare32.out
+          grep -q "gt-bare-32" /tmp/bare32.out
+          grep -q "^42$" /tmp/bare32.out
+          grep -q "io-ok" /tmp/bare32.out
+          grep -q "halt" /tmp/bare32.out
       - name: 前端编译与原生运行（x86_64-linux / i686-linux）
         run: |
           ./build/gtc check tests/gt/demo.gt
@@ -255,6 +270,14 @@ jobs:
           test "$(./asm64.exe)" = "$(printf '42\n55\n42')"
           ./build/gtc.exe build tests/gt/asm32.gt --target=i686-win32 -o asm32.exe
           test "$(./asm32.exe)" = "$(printf '42\n55\n42')"
+      - name: 裸机镜像构建（双架构，宿主 Windows 交叉产出）
+        shell: bash
+        run: |
+          ./build/gtc.exe build tests/gt/bare.gt --target=i686-none -o bare32.elf
+          ./build/gtc.exe build tests/gt/bare64.gt --target=x86_64-none -o bare64.elf
+          ./build/gtc.exe inspect bare32.elf | grep -q "ELF32 可执行"
+          ./build/gtc.exe inspect bare64.elf | grep -q "ELF64 可执行"
+          od -An -tx1 -j 4096 -N 4 bare32.elf | tr -d ' \n' | grep -q 02b0ad1b
       - name: 前端编译与原生运行（PE32+ / PE32）
         shell: bash
         run: |

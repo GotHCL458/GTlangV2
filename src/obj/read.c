@@ -317,6 +317,7 @@ static GtObject *read_elf(const uint8_t *buf, long len, char *err, size_t errcap
                     }
                     if (rtype == 1) kind = GT_RELOC_ABS64;
                     else if (rtype == 2 || rtype == 4) kind = GT_RELOC_REL32;
+                    else if (rtype == 10 || rtype == 11) kind = GT_RELOC_ABS32; /* R_X86_64_32 / 32S */
                     else {
                         if (err && errcap) snprintf(err, errcap, "elf: 不支持的重定位类型 %u（%s）\n", rtype, nm);
                         for (k = 0; k < nsyms; k++) free(names[k]);
@@ -339,6 +340,14 @@ static GtObject *read_elf(const uint8_t *buf, long len, char *err, size_t errcap
                     }
                 }
                 if (kind == GT_RELOC_REL32 && type == 4) addend += 4; /* RELA 的 -4 已含在 PC32 公式里 */
+                /* ELF32 的 SHT_REL 没有显式 addend：它内联在被重定位位置（如 `mov esp, symbol` 的
+                 * 段内偏移），必须读回来，否则绝对地址会退化成段首地址。 */
+                if (!is64 && kind == GT_RELOC_ABS32 && type == 9) {
+                    uint32_t si = sec_map[target];
+                    if (si < o->nsections && r_off + 4 <= o->sections[si].buf->len) {
+                        addend += (int32_t)rd32(o->sections[si].buf->data + r_off);
+                    }
+                }
                 gt_obj_add_reloc(o, sec_map[target], (uint32_t)r_off, kind, nm, (int32_t)addend);
             }
         }

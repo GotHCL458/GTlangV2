@@ -71,6 +71,10 @@ const GtAbi *gt_abi_sysv32(void) {
 
 const GtAbi *gt_abi_for_target(const char *target_id) {
     if (!target_id) return &k_win64;
+    /* 裸机目标（*-none）：无 OS，按 SysV 整数调用约定传递参数 */
+    if (strstr(target_id, "-none")) {
+        return strstr(target_id, "i686") ? &k_sysv32 : &k_sysv64;
+    }
     if (strstr(target_id, "i686") || strstr(target_id, "win32")) {
         if (strstr(target_id, "linux")) return &k_sysv32;
         return &k_win32;

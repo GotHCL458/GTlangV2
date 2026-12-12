@@ -37,4 +37,8 @@ const GtStrLit *gt_front_string_at(uint32_t i);
 /* 本次 lower 是否使用了浮点类型（32 位目标暂不支持，build 阶段报错） */
 bool gt_front_used_floats(void);
 
+/* 标记本次降级是否为裸机目标（*-none）：开启 outb/inb/cli/sti/hlt 内建。
+ * 必须在 gt_front_lower_source / gt_front_build_source 之前调用。 */
+void gt_front_set_bare(bool on);
+
 #endif /* GT_FRONT_H */

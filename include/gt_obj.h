@@ -78,6 +78,12 @@ int gt_pe_link32(const GtObject *o, const char *path, const char *entry, char *e
 int gt_elf_link(const GtObject *o, const char *path, const char *entry, char *err, size_t errcap);
 int gt_elf_link32(const GtObject *o, const char *path, const char *entry, char *err, size_t errcap);
 
+/* 自定义镜像基址的静态 ELF 链接（裸机目标：image_base 通常取 0x100000） */
+int gt_elf_link_at(const GtObject *o, const char *path, const char *entry, uint32_t image_base, char *err,
+                   size_t errcap);
+int gt_elf_link32_at(const GtObject *o, const char *path, const char *entry, uint32_t image_base, char *err,
+                     size_t errcap);
+
 /* 自制查看器：COFF/ELF 目标文件以及 PE/ELF 可执行文件 */
 int gt_inspect_file(const char *path, FILE *out, char *err, size_t errcap);
 

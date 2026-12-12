@@ -383,8 +383,11 @@ typedef struct StrEnt {
 static StrEnt *g_str;
 static uint32_t g_nstr, g_capstr;
 static int g_used_floats;
+static bool g_bare_target;
 
 bool gt_front_used_floats(void) { return g_used_floats != 0; }
+
+void gt_front_set_bare(bool on) { g_bare_target = on; }
 
 static void reset_strs(void) {
     uint32_t i;
@@ -2847,6 +2850,34 @@ static int32_t lower_call(Lo *lo, AstExpr *e, uint8_t *ty) {
         if (strcmp(nm, "bool") == 0) return lower_conv(lo, e, ATY_BOOL, ty);
         if (strcmp(nm, "decimal") == 0 || strcmp(nm, "dec") == 0) return lower_conv(lo, e, ATY_DEC, ty);
         if (strcmp(nm, "str") == 0 || strcmp(nm, "string") == 0) return lower_conv(lo, e, ATY_STR, ty);
+        /* 裸机内建：端口 IO（outb/inb）与 CPU 控制（cli/sti/hlt），仅 *-none 目标可用 */
+        if (strcmp(nm, "outb") == 0 || strcmp(nm, "inb") == 0 || strcmp(nm, "cli") == 0 ||
+            strcmp(nm, "sti") == 0 || strcmp(nm, "hlt") == 0) {
+            if (!g_bare_target)
+                return conv_error(lo, e, ty, "outb/inb/cli/sti/hlt 仅在裸机目标（x86_64-none / i686-none）可用");
+            if (strcmp(nm, "outb") == 0) {
+                uint8_t at = ATY_UNKNOWN;
+                int32_t port, val;
+                if (nargs != 2) return conv_error(lo, e, ty, "outb 需要 2 个实参（port, value）");
+                port = lower_expr(lo, e->u.call.args[0], &at);
+                val = lower_expr(lo, e->u.call.args[1], &at);
+                call_rt2(lo, "__gt_outb", port, val);
+                *ty = ATY_VOID;
+                return 0;
+            }
+            if (strcmp(nm, "inb") == 0) {
+                uint8_t at = ATY_UNKNOWN;
+                int32_t port;
+                if (nargs != 1) return conv_error(lo, e, ty, "inb 需要 1 个实参（port）");
+                port = lower_expr(lo, e->u.call.args[0], &at);
+                *ty = ATY_I64;
+                return call_rt1(lo, "__gt_inb", port);
+            }
+            if (nargs != 0) return conv_error(lo, e, ty, "cli/sti/hlt 不需要实参");
+            call_rt0(lo, strcmp(nm, "cli") == 0 ? "__gt_cli" : strcmp(nm, "sti") == 0 ? "__gt_sti" : "__gt_hlt");
+            *ty = ATY_VOID;
+            return 0;
+        }
         if (strcmp(nm, "len") == 0) {
             uint8_t at = ATY_UNKNOWN;
             int32_t v;

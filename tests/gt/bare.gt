@@ -1,0 +1,22 @@
+// 裸机系统（i686-none）：Multiboot v1 镜像，串口输出（COM1），无 OS/无 libc。
+// 由 QEMU `-kernel` 或 GRUB 直接加载启动；进入 main 前运行时已设好栈。
+// 验证：put/print 走串口、整数运算、端口 IO（outb/inb）与 cli/sti 内建。
+fn main() -> i64 {
+    put("gt-bare-32")
+    put(40 + 2)
+
+    // POST 端口写入（无副作用），验证端口 IO 通路
+    outb(0x80, 0x41)
+    outb(0x80, 0x42)
+    let v = inb(0x80)
+    if v >= 0 {
+        put("io-ok")
+    }
+
+    // CPU 控制内建
+    cli()
+    sti()
+
+    put("halt")
+    return 0
+}
