@@ -130,6 +130,17 @@ if [[ "$tuples_out" != "$tuples_expect" ]]; then
 fi
 rm -f "./build/tuples_demo${EXE}"
 
+echo "[test] frontend containers (list/set/map/index/slice/for-in/comprehension)"
+"./build/gtc${EXE}" build tests/gt/containers.gt -o "./build/containers_demo${EXE}"
+containers_out="$("./build/containers_demo${EXE}")"
+containers_expect="$(printf '[1, 2, 3]\n3\n1\n3\n[2, 3]\n10\n7\n[1, 2, 3]\n3\n3\n[1, 2]\n{3, 7}\ntrue\nfalse\n2\n1\n0\n2\ntrue\n[a, b]\n{a: 1, b: 2}\n20\na\nb\n97\n98\n[0, 1, 4, 9, 16]\n[0, 2, 4, 6, 8]\n[0, 1, 2]\n[2, 3, 4]\n15\n[1, 2]\n2\n[7, 8, 9]\n9')"
+if [[ "$containers_out" != "$containers_expect" ]]; then
+  echo "[test] FAIL: containers 输出不匹配" >&2
+  printf '%s\n' "$containers_out" >&2
+  exit 1
+fi
+rm -f "./build/containers_demo${EXE}"
+
 echo "[test] embedded tcc assertion"
 if [[ -f vendor/tinycc/libtcc.a ]]; then
   grep -q "TinyCC" <<<"$doctor_out" || { echo "[test] FAIL: embedded tcc expected but not reported" >&2; exit 1; }

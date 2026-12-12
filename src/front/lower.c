@@ -95,12 +95,13 @@ typedef struct Lo {
 
 static int64_t f64_to_bits(double d);
 
-/* ---------------- 元组类型表 ----------------
- * 元组类型在单字节类型空间里占 160..255 段，表项记录元素类型序列。
- * 值表示与结构体一致：元素按顺序扁平化为连续 vreg 槽。 */
+/* ---------------- 元组/容器类型表 ----------------
+ * 单字节类型空间里 160..255 段是参数化类型表：表项记录 kind 与元素类型序列。
+ * kind: 0=元组（多槽值）1=list 2=set 3=map（后三者是单槽句柄）。 */
 typedef struct TupleDef {
     uint8_t *etys;
     uint32_t n;
+    uint8_t kind;
 } TupleDef;
 
 static TupleDef *g_tup;
@@ -120,6 +121,49 @@ static TupleDef *tuple_def_of_ty(uint8_t ty) {
     id = (uint32_t)(ty - ATY_TUPLE_BASE);
     if (id >= g_ntup) return NULL;
     return &g_tup[id];
+}
+
+static bool is_tuple_ty(uint8_t t) {
+    TupleDef *td = tuple_def_of_ty(t);
+    return td && td->kind == 0;
+}
+
+static bool is_list_ty(uint8_t t) {
+    TupleDef *td = tuple_def_of_ty(t);
+    return td && td->kind == 1;
+}
+
+static bool is_set_ty(uint8_t t) {
+    TupleDef *td = tuple_def_of_ty(t);
+    return td && td->kind == 2;
+}
+
+static bool is_map_ty(uint8_t t) {
+    TupleDef *td = tuple_def_of_ty(t);
+    return td && td->kind == 3;
+}
+
+/* 多槽聚合值（结构体/枚举/元组）：需要逐槽复制、按指针返回 */
+static bool is_multi_ty(uint8_t t) {
+    return ATY_IS_STRUCT(t) || ATY_IS_ENUM(t) || is_tuple_ty(t);
+}
+
+static uint8_t cont_elem_ty(uint8_t t) {
+    TupleDef *td = tuple_def_of_ty(t);
+    if (td && (td->kind == 1 || td->kind == 2) && td->n >= 1) return td->etys[0];
+    return ATY_UNKNOWN;
+}
+
+static uint8_t map_key_ty(uint8_t t) {
+    TupleDef *td = tuple_def_of_ty(t);
+    if (td && td->kind == 3 && td->n >= 1) return td->etys[0];
+    return ATY_UNKNOWN;
+}
+
+static uint8_t map_val_ty(uint8_t t) {
+    TupleDef *td = tuple_def_of_ty(t);
+    if (td && td->kind == 3 && td->n >= 2) return td->etys[1];
+    return ATY_UNKNOWN;
 }
 
 static void ty_name_into(Lo *lo, uint8_t t, char *buf, size_t cap);
@@ -150,11 +194,30 @@ static void ty_name_into(Lo *lo, uint8_t t, char *buf, size_t cap) {
         TupleDef *td = tuple_def_of_ty(t);
         size_t len = 0;
         uint32_t i;
+        char open = '(';
+        char close = ')';
         if (!td) {
-            snprintf(buf, cap, "%s", "<元组>");
+            snprintf(buf, cap, "%s", "<聚合>");
             return;
         }
-        if (len + 1 < cap) buf[len++] = '(';
+        if (td->kind == 1) {
+            snprintf(buf, cap, "list[");
+            len = strlen(buf);
+            open = 0;
+            close = ']';
+        } else if (td->kind == 2) {
+            snprintf(buf, cap, "set[");
+            len = strlen(buf);
+            open = 0;
+            close = ']';
+        } else if (td->kind == 3) {
+            snprintf(buf, cap, "map[");
+            len = strlen(buf);
+            open = 0;
+            close = ']';
+        } else if (len + 1 < cap) {
+            buf[len++] = open;
+        }
         for (i = 0; i < td->n; i++) {
             char tmp[96];
             size_t tl;
@@ -166,7 +229,7 @@ static void ty_name_into(Lo *lo, uint8_t t, char *buf, size_t cap) {
                 len += tl;
             }
         }
-        if (len + 1 < cap) buf[len++] = ')';
+        if (len + 1 < cap) buf[len++] = close;
         buf[len] = '\0';
         return;
     }
@@ -307,18 +370,20 @@ static uint32_t ty_slots(Lo *lo, uint8_t ty) {
     if (ed) return 1 + ed->max_payload;
     if (td) {
         uint32_t i, n = 0;
+        if (td->kind != 0) return 1; /* list/set/map 是单槽句柄 */
         for (i = 0; i < td->n; i++) n += ty_slots(lo, td->etys[i]);
         return n ? n : 1;
     }
     return 1;
 }
 
-/* 元组类型只做结构性去重：元素类型序列相同即复用同一编码 */
-static uint8_t ensure_tuple_ty(const uint8_t *etys, uint32_t n) {
+/* 参数化类型只做结构性去重：kind + 元素类型序列相同即复用同一编码 */
+static uint8_t ensure_agg_ty(uint8_t kind, const uint8_t *etys, uint32_t n) {
     uint32_t i;
     if (n == 0) n = 1;
     for (i = 0; i < g_ntup; i++) {
-        if (g_tup[i].n == n && memcmp(g_tup[i].etys, etys, n) == 0) return (uint8_t)(ATY_TUPLE_BASE + i);
+        if (g_tup[i].kind == kind && g_tup[i].n == n && memcmp(g_tup[i].etys, etys, n) == 0)
+            return (uint8_t)(ATY_TUPLE_BASE + i);
     }
     if (ATY_TUPLE_BASE + g_ntup > 255) return ATY_UNKNOWN;
     if (g_ntup == g_captup) {
@@ -328,13 +393,18 @@ static uint8_t ensure_tuple_ty(const uint8_t *etys, uint32_t n) {
     g_tup[g_ntup].etys = (uint8_t *)gt_xmalloc(n);
     memcpy(g_tup[g_ntup].etys, etys, n);
     g_tup[g_ntup].n = n;
+    g_tup[g_ntup].kind = kind;
     return (uint8_t)(ATY_TUPLE_BASE + g_ntup++);
 }
 
+static uint8_t ensure_tuple_ty(const uint8_t *etys, uint32_t n) { return ensure_agg_ty(0, etys, n); }
+
 static uint8_t resolve_tuple_name(Lo *lo, const char *s, uint16_t line, uint16_t col);
+static uint8_t resolve_container_name(Lo *lo, const char *s, uint16_t line, uint16_t col);
 
 static uint8_t resolve_atom_name(Lo *lo, const char *nm, uint16_t line, uint16_t col) {
     int idx;
+    if (strcmp(nm, "?") == 0 || strcmp(nm, "Unknown") == 0) return ATY_UNKNOWN;
     if (strcmp(nm, "i64") == 0 || strcmp(nm, "int") == 0) return ATY_I64;
     if (strcmp(nm, "bool") == 0) return ATY_BOOL;
     if (strcmp(nm, "str") == 0 || strcmp(nm, "string") == 0) return ATY_STR;
@@ -342,12 +412,61 @@ static uint8_t resolve_atom_name(Lo *lo, const char *nm, uint16_t line, uint16_t
     if (strcmp(nm, "f32") == 0 || strcmp(nm, "float32") == 0) return ATY_F32;
     if (strcmp(nm, "void") == 0) return ATY_VOID;
     if (nm[0] == '(') return resolve_tuple_name(lo, nm, line, col);
+    if (strncmp(nm, "list[", 5) == 0 || strncmp(nm, "set[", 4) == 0 || strncmp(nm, "map[", 4) == 0 ||
+        strncmp(nm, "arr[", 4) == 0) {
+        return resolve_container_name(lo, nm, line, col);
+    }
     idx = find_struct_idx(lo, nm);
     if (idx >= 0) return (uint8_t)(ATY_STRUCT_BASE + idx);
     idx = find_enum_idx(lo, nm);
     if (idx >= 0) return (uint8_t)(ATY_ENUM_BASE + idx);
     lerr(lo, line, col, "E004", "未定义的类型 `%s`", nm);
     return ATY_UNKNOWN;
+}
+
+/* 解析规范化容器类型名 "list[T]" / "set[T]" / "map[K,V]" / "arr[T]" */
+static uint8_t resolve_container_name(Lo *lo, const char *s, uint16_t line, uint16_t col) {
+    uint8_t etys[2];
+    uint32_t n = 0;
+    uint8_t kind;
+    const char *p;
+    if (strncmp(s, "list[", 5) == 0) {
+        kind = 1;
+        p = s + 5;
+    } else if (strncmp(s, "set[", 4) == 0) {
+        kind = 2;
+        p = s + 4;
+    } else if (strncmp(s, "map[", 4) == 0) {
+        kind = 3;
+        p = s + 4;
+    } else if (strncmp(s, "arr[", 4) == 0) {
+        kind = 1;
+        p = s + 4;
+    } else {
+        return ATY_UNKNOWN;
+    }
+    while (*p && *p != ']') {
+        char nm[96];
+        size_t len = 0;
+        int depth = 0;
+        while (*p) {
+            if (depth == 0 && (*p == ']' || *p == ',' || *p == ';')) break;
+            if (*p == '[' || *p == '(') depth++;
+            else if (*p == ']' || *p == ')') depth--;
+            if (len + 1 < sizeof(nm)) nm[len++] = *p;
+            p++;
+        }
+        nm[len] = '\0';
+        if (*p == ';') {
+            while (*p && *p != ']') p++;
+            break;
+        }
+        if (n >= 2) break;
+        etys[n++] = resolve_atom_name(lo, nm, line, col);
+        if (*p == ',') p++;
+    }
+    if (n == 0) etys[n++] = ATY_UNKNOWN;
+    return ensure_agg_ty(kind, etys, n);
 }
 
 /* 解析规范化元组类型名 "(T1,T2,...)"（元素可为嵌套元组） */
@@ -387,6 +506,10 @@ static uint8_t resolve_type(Lo *lo, uint8_t ty, const char *name, uint16_t line,
     if (ty == ATY_F64 || ty == ATY_F32) g_used_floats = 1;
     if (!name) return ty;
     if (name[0] == '(') return resolve_tuple_name(lo, name, line, col);
+    if (strncmp(name, "list[", 5) == 0 || strncmp(name, "set[", 4) == 0 || strncmp(name, "map[", 4) == 0 ||
+        strncmp(name, "arr[", 4) == 0) {
+        return resolve_container_name(lo, name, line, col);
+    }
     idx = find_struct_idx(lo, name);
     if (idx >= 0) return (uint8_t)(ATY_STRUCT_BASE + idx);
     idx = find_enum_idx(lo, name);
@@ -493,6 +616,8 @@ static void emit_jcc_pending(Lo *lo, GtCond cc, int32_t cond_vreg, PList *pl) {
     lo->cur_term = 1;
 }
 
+static void emit_cmp_jcc_pending(Lo *lo, int32_t a, int32_t b, GtCond cc, PList *pl);
+
 static void emit_ret(Lo *lo, int32_t vreg /* -1 = 返回 0 */) {
     GtOperand ops[1];
     if (vreg < 0) ops[0] = gt_op_imm(0, 8);
@@ -507,7 +632,7 @@ static void emit_ret_value(Lo *lo, int32_t v, uint8_t ty) {
     uint32_t slots, i;
     int32_t nbytes, buf;
     GtOperand call[3];
-    if (!(v >= 0 && ATY_IS_AGG(ty))) {
+    if (!(v >= 0 && is_multi_ty(ty))) {
         emit_ret(lo, v);
         return;
     }
@@ -835,6 +960,16 @@ static int64_t f64_to_bits(double d) {
 
 static bool is_float_ty(uint8_t t) { return t == ATY_F64 || t == ATY_F32; }
 
+static int32_t call_rt0(Lo *lo, const char *sym) {
+    GtOperand ops[2];
+    int32_t dst = new_vreg(lo);
+    ops[0] = gt_op_vreg(dst, 8);
+    ops[1] = gt_op_sym(gt_func_intern(lo->f, sym), 8);
+    emit(lo, GT_OP_SAFEPOINT, NULL, 0);
+    emit(lo, GT_OP_CALL, ops, 2);
+    return dst;
+}
+
 static int32_t call_rt1(Lo *lo, const char *sym, int32_t a) {
     GtOperand ops[3];
     int32_t dst = new_vreg(lo);
@@ -1080,6 +1215,195 @@ static int32_t lower_tuple(Lo *lo, AstExpr *e, uint8_t *ty) {
     return base;
 }
 
+/* 容器元素暂时只能是单槽标量/句柄 */
+static int cont_elem_ok(Lo *lo, uint8_t t, uint16_t line, uint16_t col) {
+    if (is_multi_ty(t)) {
+        lerr(lo, line, col, "E203", "容器元素暂不支持聚合类型（%s）", ty_name(lo, t));
+        return 0;
+    }
+    return 1;
+}
+
+/* 列表字面量：[a, b, c] → 新列表 + 逐个 push */
+static int32_t lower_list_lit(Lo *lo, AstExpr *e, uint8_t *ty) {
+    uint32_t i, n = e->u.list.n;
+    uint8_t et = ATY_UNKNOWN, lt;
+    int32_t h;
+    int32_t *vals = (int32_t *)gt_xmalloc(sizeof(int32_t) * (n ? n : 1));
+    for (i = 0; i < n; i++) {
+        uint8_t t = ATY_UNKNOWN;
+        vals[i] = lower_expr(lo, e->u.list.elems[i], &t);
+        if (t == ATY_VOID) {
+            lerr(lo, e->u.list.elems[i]->line, e->u.list.elems[i]->col, "E201", "列表元素不能是 void");
+            t = ATY_I64;
+        }
+        if (!cont_elem_ok(lo, t, e->u.list.elems[i]->line, e->u.list.elems[i]->col)) continue;
+        if (et == ATY_UNKNOWN) {
+            et = t;
+        } else if (t != ATY_UNKNOWN && t != et) {
+            int ok = 0;
+            int32_t cv = coerce_num(lo, vals[i], t, et, &ok);
+            if (ok) {
+                vals[i] = cv;
+            } else {
+                lerr(lo, e->u.list.elems[i]->line, e->u.list.elems[i]->col, "E202",
+                     "列表元素类型不一致：%s ← %s", ty_name(lo, et), ty_name(lo, t));
+                et = ATY_UNKNOWN;
+            }
+        }
+    }
+    lt = ensure_agg_ty(1, &et, 1);
+    h = call_rt0(lo, "__gt_list_new");
+    for (i = 0; i < n; i++) call_rt2(lo, "__gt_list_push", h, vals[i]);
+    free(vals);
+    *ty = lt;
+    return h;
+}
+
+/* 组合推导式的元素入列（含元素类型合并） */
+static void comp_push(Lo *lo, int32_t h, AstExpr *expr, uint8_t *et) {
+    uint8_t t = ATY_UNKNOWN;
+    int32_t v = lower_expr(lo, expr, &t);
+    if (!cont_elem_ok(lo, t, expr->line, expr->col)) return;
+    if (*et == ATY_UNKNOWN) {
+        *et = t;
+    } else if (t != ATY_UNKNOWN && t != *et) {
+        int ok = 0;
+        int32_t cv = coerce_num(lo, v, t, *et, &ok);
+        if (ok) {
+            v = cv;
+        } else {
+            lerr(lo, expr->line, expr->col, "E202", "列表推导元素类型不一致：%s ← %s", ty_name(lo, *et),
+                 ty_name(lo, t));
+        }
+    }
+    call_rt2(lo, "__gt_list_push", h, v);
+}
+
+/* 推导式元素：可选 if 过滤后再入列 */
+static void comp_push_guarded(Lo *lo, int32_t h, AstExpr *e, uint8_t *et) {
+    if (!e->u.comp.cond) {
+        comp_push(lo, h, e->u.comp.expr, et);
+        return;
+    }
+    {
+        uint8_t ct = ATY_UNKNOWN;
+        int32_t c = lower_expr(lo, e->u.comp.cond, &ct);
+        PList skip;
+        uint32_t then_b, after_b;
+        memset(&skip, 0, sizeof(skip));
+        then_b = mkblock(lo);
+        emit_jcc_pending(lo, GT_CC_E, c, &skip);
+        gb(lo, then_b);
+        comp_push(lo, h, e->u.comp.expr, et);
+        after_b = mkblock(lo);
+        if (!lo->cur_term) emit_jmp(lo, after_b);
+        plist_patch(lo, &skip, after_b);
+        gb(lo, after_b);
+    }
+}
+
+/* 列表推导：[expr for v in iter (if cond)] */
+static int32_t lower_compreh(Lo *lo, AstExpr *e, uint8_t *ty) {
+    int32_t h = call_rt0(lo, "__gt_list_new");
+    uint8_t et = ATY_UNKNOWN;
+    uint32_t cond_b, body_b, step_b, end_b;
+    int32_t i_v;
+    push_scope(lo);
+    if (e->u.comp.iter->kind == AX_RANGE) {
+        uint8_t t1 = ATY_UNKNOWN, t2 = ATY_UNKNOWN;
+        int32_t lo_v = lower_expr(lo, e->u.comp.iter->u.rng.lo, &t1);
+        int32_t hi_v = lower_expr(lo, e->u.comp.iter->u.rng.hi, &t2);
+        PList endp;
+        memset(&endp, 0, sizeof(endp));
+        i_v = new_vreg(lo);
+        emit_move(lo, i_v, lo_v);
+        declare_var(lo, e->u.comp.var, i_v, ATY_I64, 1);
+        cond_b = mkblock(lo);
+        body_b = mkblock(lo);
+        emit_jmp(lo, cond_b);
+        gb(lo, cond_b);
+        {
+            emit_cmp_jcc_pending(lo, i_v, hi_v, GT_CC_GE, &endp);
+        }
+        gb(lo, body_b);
+        comp_push_guarded(lo, h, e, &et);
+        step_b = mkblock(lo);
+        end_b = mkblock(lo);
+        if (!lo->cur_term) emit_jmp(lo, step_b);
+        gb(lo, step_b);
+        {
+            int32_t one = new_vreg(lo);
+            emit_move_imm(lo, one, 1);
+            emit_bin(lo, GT_OP_ADD, i_v, i_v, one);
+        }
+        emit_jmp(lo, cond_b);
+        gb(lo, end_b);
+        plist_patch(lo, &endp, end_b);
+    } else {
+        uint8_t it = ATY_UNKNOWN;
+        int32_t src = lower_expr(lo, e->u.comp.iter, &it);
+        const char *lenfn = NULL, *getfn = NULL;
+        uint8_t elem = ATY_UNKNOWN;
+        int32_t n, slot;
+        PList endp;
+        memset(&endp, 0, sizeof(endp));
+        if (it == ATY_STR) {
+            lenfn = "__gt_str_len";
+            getfn = "__gt_str_index";
+            elem = ATY_I64;
+        } else if (is_list_ty(it)) {
+            lenfn = "__gt_list_len";
+            getfn = "__gt_list_get";
+            elem = cont_elem_ty(it);
+        } else if (is_set_ty(it)) {
+            lenfn = "__gt_set_len";
+            getfn = "__gt_set_at";
+            elem = cont_elem_ty(it);
+        } else if (is_map_ty(it)) {
+            lenfn = "__gt_map_len";
+            getfn = "__gt_map_key_at";
+            elem = map_key_ty(it);
+        } else {
+            lerr(lo, e->u.comp.iter->line, e->u.comp.iter->col, "E205", "不可遍历的类型：%s",
+                 ty_name(lo, it));
+            pop_scope(lo);
+            *ty = ensure_agg_ty(1, &et, 1);
+            return h;
+        }
+        n = call_rt1(lo, lenfn, src);
+        i_v = new_vreg(lo);
+        emit_move_imm(lo, i_v, 0);
+        slot = new_vreg(lo);
+        declare_var(lo, e->u.comp.var, slot, elem == ATY_UNKNOWN ? ATY_I64 : elem, 0);
+        cond_b = mkblock(lo);
+        body_b = mkblock(lo);
+        emit_jmp(lo, cond_b);
+        gb(lo, cond_b);
+        {
+            emit_cmp_jcc_pending(lo, i_v, n, GT_CC_GE, &endp);
+        }
+        gb(lo, body_b);
+        emit_move(lo, slot, call_rt2(lo, getfn, src, i_v));
+        comp_push_guarded(lo, h, e, &et);
+        step_b = mkblock(lo);
+        end_b = mkblock(lo);
+        if (!lo->cur_term) emit_jmp(lo, step_b);
+        gb(lo, step_b);
+        {
+            int32_t one = new_vreg(lo);
+            emit_move_imm(lo, one, 1);
+            emit_bin(lo, GT_OP_ADD, i_v, i_v, one);
+        }
+        emit_jmp(lo, cond_b);
+        gb(lo, end_b);
+        plist_patch(lo, &endp, end_b);
+    }
+    pop_scope(lo);
+    *ty = ensure_agg_ty(1, &et, 1);
+    return h;
+}
+
 static int32_t lower_enum_val(Lo *lo, AstExpr *e, uint8_t *ty) {
     int ei = find_enum_idx(lo, e->u.eval.ename);
     EnumDef *ed;
@@ -1199,6 +1523,98 @@ static void print_tuple(Lo *lo, int32_t base, uint8_t ty) {
     call_void1(lo, "__gt_puts", lower_str_lit(lo, ")"));
 }
 
+/* 在索引 i != 0 时输出分隔符 ", " */
+static void print_sep(Lo *lo, int32_t i) {
+    int32_t z = new_vreg(lo);
+    PList skip;
+    uint32_t then_b, after_b;
+    emit_move_imm(lo, z, 0);
+    memset(&skip, 0, sizeof(skip));
+    emit_cmp_jcc_pending(lo, i, z, GT_CC_E, &skip);
+    then_b = mkblock(lo);
+    gb(lo, then_b);
+    call_void1(lo, "__gt_puts", lower_str_lit(lo, ", "));
+    after_b = mkblock(lo);
+    emit_jmp(lo, after_b);
+    plist_patch(lo, &skip, after_b);
+    gb(lo, after_b);
+}
+
+/* put(list/set)：输出 `[v0, v1, ...]` / `{v0, v1, ...}` */
+static void print_seq(Lo *lo, int32_t h, uint8_t cty) {
+    int is_set = is_set_ty(cty);
+    const char *lenfn = is_set ? "__gt_set_len" : "__gt_list_len";
+    const char *getfn = is_set ? "__gt_set_at" : "__gt_list_get";
+    uint8_t et = cont_elem_ty(cty);
+    int32_t n = call_rt1(lo, lenfn, h);
+    int32_t i = new_vreg(lo);
+    uint32_t cond_b, body_b, step_b, end_b;
+    PList endp;
+    memset(&endp, 0, sizeof(endp));
+    emit_move_imm(lo, i, 0);
+    call_void1(lo, "__gt_puts", lower_str_lit(lo, is_set ? "{" : "["));
+    cond_b = mkblock(lo);
+    body_b = mkblock(lo);
+    emit_jmp(lo, cond_b);
+    gb(lo, cond_b);
+    {
+        emit_cmp_jcc_pending(lo, i, n, GT_CC_GE, &endp);
+    }
+    gb(lo, body_b);
+    print_sep(lo, i);
+    print_value(lo, call_rt2(lo, getfn, h, i), et);
+    step_b = mkblock(lo);
+    end_b = mkblock(lo);
+    if (!lo->cur_term) emit_jmp(lo, step_b);
+    gb(lo, step_b);
+    {
+        int32_t one = new_vreg(lo);
+        emit_move_imm(lo, one, 1);
+        emit_bin(lo, GT_OP_ADD, i, i, one);
+    }
+    emit_jmp(lo, cond_b);
+    gb(lo, end_b);
+    plist_patch(lo, &endp, end_b);
+    call_void1(lo, "__gt_puts", lower_str_lit(lo, is_set ? "}" : "]"));
+}
+
+/* put(map)：输出 `{k: v, ...}` */
+static void print_map(Lo *lo, int32_t h, uint8_t cty) {
+    uint8_t kt = map_key_ty(cty), vt = map_val_ty(cty);
+    int32_t n = call_rt1(lo, "__gt_map_len", h);
+    int32_t i = new_vreg(lo);
+    uint32_t cond_b, body_b, step_b, end_b;
+    PList endp;
+    memset(&endp, 0, sizeof(endp));
+    emit_move_imm(lo, i, 0);
+    call_void1(lo, "__gt_puts", lower_str_lit(lo, "{"));
+    cond_b = mkblock(lo);
+    body_b = mkblock(lo);
+    emit_jmp(lo, cond_b);
+    gb(lo, cond_b);
+    {
+        emit_cmp_jcc_pending(lo, i, n, GT_CC_GE, &endp);
+    }
+    gb(lo, body_b);
+    print_sep(lo, i);
+    print_value(lo, call_rt2(lo, "__gt_map_key_at", h, i), kt);
+    call_void1(lo, "__gt_puts", lower_str_lit(lo, ": "));
+    print_value(lo, call_rt2(lo, "__gt_map_val_at", h, i), vt);
+    step_b = mkblock(lo);
+    end_b = mkblock(lo);
+    if (!lo->cur_term) emit_jmp(lo, step_b);
+    gb(lo, step_b);
+    {
+        int32_t one = new_vreg(lo);
+        emit_move_imm(lo, one, 1);
+        emit_bin(lo, GT_OP_ADD, i, i, one);
+    }
+    emit_jmp(lo, cond_b);
+    gb(lo, end_b);
+    plist_patch(lo, &endp, end_b);
+    call_void1(lo, "__gt_puts", lower_str_lit(lo, "}"));
+}
+
 static void print_value(Lo *lo, int32_t v, uint8_t ty) {
     if (ty == ATY_STR) call_void1(lo, "__gt_puts", v);
     else if (ty == ATY_BOOL) print_bool(lo, v);
@@ -1208,7 +1624,9 @@ static void print_value(Lo *lo, int32_t v, uint8_t ty) {
     } else if (ty == ATY_F32) {
         g_used_floats = 1;
         call_void1(lo, "__gt_putf32", v);
-    } else if (ATY_IS_TUPLE(ty)) print_tuple(lo, v, ty);
+    } else if (is_list_ty(ty) || is_set_ty(ty)) print_seq(lo, v, ty);
+    else if (is_map_ty(ty)) print_map(lo, v, ty);
+    else if (is_tuple_ty(ty)) print_tuple(lo, v, ty);
     else if (ATY_IS_STRUCT(ty)) print_struct(lo, v, ty);
     else if (ATY_IS_ENUM(ty)) print_enum(lo, v, ty);
     else call_void1(lo, "__gt_puti", v);
@@ -1346,7 +1764,7 @@ static int32_t lower_print(Lo *lo, AstExpr *e, int newline, uint8_t *ty) {
         int32_t v = lower_expr(lo, e->u.call.args[i], &at);
         if (at == ATY_VOID || at == ATY_UNKNOWN) continue;
         if (at == ATY_I64 || at == ATY_STR || at == ATY_BOOL || at == ATY_F64 || at == ATY_F32 ||
-            ATY_IS_AGG(at)) {
+            is_multi_ty(at) || is_list_ty(at) || is_set_ty(at) || is_map_ty(at)) {
             print_value(lo, v, at);
         } else {
             lerr(lo, e->u.call.args[i]->line, e->u.call.args[i]->col, "E405", "put/print 暂不支持该类型（%s）",
@@ -1441,6 +1859,94 @@ static int32_t lower_conv(Lo *lo, AstExpr *e, uint8_t to, uint8_t *ty) {
     return v;
 }
 
+/* 容器元素类型检查/数值提升 */
+static int32_t cont_coerce(Lo *lo, uint8_t cty, int32_t v, uint8_t vt, AstExpr *at) {
+    uint8_t et = cont_elem_ty(cty);
+    if (et != ATY_UNKNOWN && vt != ATY_UNKNOWN && et != vt) {
+        int ok = 0;
+        int32_t cv = coerce_num(lo, v, vt, et, &ok);
+        if (ok) return cv;
+        lerr(lo, at->line, at->col, "E202", "容器元素类型应为 %s，实际是 %s", ty_name(lo, et), ty_name(lo, vt));
+    }
+    return v;
+}
+
+/* 空容器（元素类型未知）在首次 push/insert 时细化变量类型 */
+static void refine_cont(Lo *lo, AstExpr *carg, uint8_t cty, uint8_t vt, int kind) {
+    Var *v;
+    if (!carg || carg->kind != AX_IDENT || vt == ATY_UNKNOWN) return;
+    if (cont_elem_ty(cty) != ATY_UNKNOWN) return;
+    v = lookup_var(lo, carg->u.ident.name);
+    if (!v) return;
+    v->ty = ensure_agg_ty((uint8_t)kind, &vt, 1);
+}
+
+/* sum(list)：元素求和（int/f64/f32） */
+static int32_t lower_sum(Lo *lo, AstExpr *e, uint8_t *ty) {
+    uint8_t ct = ATY_UNKNOWN;
+    uint8_t et;
+    int32_t h, n, i_v, acc;
+    uint32_t cond_b, body_b, step_b, end_b;
+    PList endp;
+    if (e->u.call.nargs != 1) {
+        lerr(lo, e->line, e->col, "E601", "sum 需要 1 个实参");
+        *ty = ATY_I64;
+        return new_vreg(lo);
+    }
+    h = lower_expr(lo, e->u.call.args[0], &ct);
+    if (!is_list_ty(ct)) {
+        lerr(lo, e->line, e->col, "E203", "sum 只支持 list，实际是 %s", ty_name(lo, ct));
+        *ty = ATY_I64;
+        return new_vreg(lo);
+    }
+    et = cont_elem_ty(ct);
+    if (et == ATY_UNKNOWN) et = ATY_I64;
+    if (et == ATY_STR || et == ATY_BOOL || is_multi_ty(et)) {
+        lerr(lo, e->line, e->col, "E203", "sum 不支持元素类型 %s", ty_name(lo, et));
+        et = ATY_I64;
+    }
+    memset(&endp, 0, sizeof(endp));
+    n = call_rt1(lo, "__gt_list_len", h);
+    i_v = new_vreg(lo);
+    emit_move_imm(lo, i_v, 0);
+    acc = new_vreg(lo);
+    if (is_float_ty(et)) g_used_floats = 1;
+    emit_move_imm(lo, acc, 0);
+    cond_b = mkblock(lo);
+    body_b = mkblock(lo);
+    emit_jmp(lo, cond_b);
+    gb(lo, cond_b);
+    {
+        emit_cmp_jcc_pending(lo, i_v, n, GT_CC_GE, &endp);
+    }
+    gb(lo, body_b);
+    {
+        int32_t v = call_rt2(lo, "__gt_list_get", h, i_v);
+        int32_t t;
+        if (is_float_ty(et)) {
+            t = call_rt2(lo, float_bin_sym(et, AB_ADD), acc, v);
+        } else {
+            t = new_vreg(lo);
+            emit_bin(lo, GT_OP_ADD, t, acc, v);
+        }
+        emit_move(lo, acc, t);
+    }
+    step_b = mkblock(lo);
+    end_b = mkblock(lo);
+    if (!lo->cur_term) emit_jmp(lo, step_b);
+    gb(lo, step_b);
+    {
+        int32_t one = new_vreg(lo);
+        emit_move_imm(lo, one, 1);
+        emit_bin(lo, GT_OP_ADD, i_v, i_v, one);
+    }
+    emit_jmp(lo, cond_b);
+    gb(lo, end_b);
+    plist_patch(lo, &endp, end_b);
+    *ty = et;
+    return acc;
+}
+
 static int32_t lower_call(Lo *lo, AstExpr *e, uint8_t *ty) {
     FnSig *sig;
     uint32_t i, nargs = e->u.call.nargs;
@@ -1461,11 +1967,160 @@ static int32_t lower_call(Lo *lo, AstExpr *e, uint8_t *ty) {
             int32_t v;
             if (nargs != 1) return conv_error(lo, e, ty, "len 需要且仅需要 1 个实参");
             v = lower_expr(lo, e->u.call.args[0], &at);
-            if (at == ATY_STR) {
-                *ty = ATY_I64;
-                return call_rt1(lo, "__gt_str_len", v);
+            *ty = ATY_I64;
+            if (at == ATY_STR) return call_rt1(lo, "__gt_str_len", v);
+            if (is_list_ty(at)) return call_rt1(lo, "__gt_list_len", v);
+            if (is_set_ty(at)) return call_rt1(lo, "__gt_set_len", v);
+            if (is_map_ty(at)) return call_rt1(lo, "__gt_map_len", v);
+            return conv_error(lo, e, ty, "len 只支持 str/list/set/map");
+        }
+        if (strcmp(nm, "list") == 0 || strcmp(nm, "List") == 0) {
+            uint8_t et = ATY_UNKNOWN;
+            *ty = ensure_agg_ty(1, &et, 1);
+            return call_rt0(lo, "__gt_list_new");
+        }
+        if (strcmp(nm, "set") == 0 || strcmp(nm, "Set") == 0) {
+            uint8_t et = ATY_UNKNOWN;
+            *ty = ensure_agg_ty(2, &et, 1);
+            return call_rt0(lo, "__gt_set_new");
+        }
+        if (strcmp(nm, "map") == 0 || strcmp(nm, "dict") == 0 || strcmp(nm, "Map") == 0) {
+            uint8_t et[2];
+            et[0] = et[1] = ATY_UNKNOWN;
+            *ty = ensure_agg_ty(3, et, 2);
+            return call_rt0(lo, "__gt_map_new");
+        }
+        if (strcmp(nm, "range") == 0) {
+            uint8_t t = ATY_UNKNOWN;
+            uint8_t et = ATY_I64;
+            int32_t a, b;
+            if (nargs == 1) {
+                a = lower_expr(lo, e->u.call.args[0], &t);
+                *ty = ensure_agg_ty(1, &et, 1);
+                return call_rt1(lo, "__gt_range", a);
             }
-            return conv_error(lo, e, ty, "len 暂支持 str（集合阶段补齐）");
+            if (nargs == 2) {
+                a = lower_expr(lo, e->u.call.args[0], &t);
+                b = lower_expr(lo, e->u.call.args[1], &t);
+                *ty = ensure_agg_ty(1, &et, 1);
+                return call_rt2(lo, "__gt_range2", a, b);
+            }
+            return conv_error(lo, e, ty, "range 需要 1 或 2 个实参");
+        }
+        if (strcmp(nm, "sum") == 0) return lower_sum(lo, e, ty);
+        if (strcmp(nm, "push") == 0 || strcmp(nm, "append") == 0) {
+            uint8_t ct = ATY_UNKNOWN, vt = ATY_UNKNOWN;
+            int32_t h, v;
+            if (nargs != 2) return conv_error(lo, e, ty, "push 需要 2 个实参");
+            h = lower_expr(lo, e->u.call.args[0], &ct);
+            v = lower_expr(lo, e->u.call.args[1], &vt);
+            if (is_set_ty(ct)) {
+                v = cont_coerce(lo, ct, v, vt, e->u.call.args[1]);
+                refine_cont(lo, e->u.call.args[0], ct, vt, 2);
+                call_rt2(lo, "__gt_set_insert", h, v);
+            } else if (is_list_ty(ct)) {
+                v = cont_coerce(lo, ct, v, vt, e->u.call.args[1]);
+                refine_cont(lo, e->u.call.args[0], ct, vt, 1);
+                call_rt2(lo, "__gt_list_push", h, v);
+            } else {
+                return conv_error(lo, e, ty, "push 的第一个实参必须是 list 或 set");
+            }
+            *ty = ATY_VOID;
+            {
+                int32_t d = new_vreg(lo);
+                emit_move_imm(lo, d, 0);
+                return d;
+            }
+        }
+        if (strcmp(nm, "pop") == 0) {
+            uint8_t ct = ATY_UNKNOWN;
+            int32_t h;
+            if (nargs != 1) return conv_error(lo, e, ty, "pop 需要 1 个实参");
+            h = lower_expr(lo, e->u.call.args[0], &ct);
+            if (!is_list_ty(ct)) return conv_error(lo, e, ty, "pop 只能用于 list");
+            *ty = cont_elem_ty(ct);
+            return call_rt1(lo, "__gt_list_pop", h);
+        }
+        if (strcmp(nm, "at") == 0 || strcmp(nm, "get") == 0) {
+            uint8_t ct = ATY_UNKNOWN, kt = ATY_UNKNOWN;
+            int32_t h, k;
+            if (nargs != 2) return conv_error(lo, e, ty, "at 需要 2 个实参");
+            h = lower_expr(lo, e->u.call.args[0], &ct);
+            k = lower_expr(lo, e->u.call.args[1], &kt);
+            if (is_map_ty(ct)) {
+                *ty = map_val_ty(ct);
+                return call_rt2(lo, "__gt_map_get", h, k);
+            }
+            if (is_list_ty(ct) || is_set_ty(ct)) {
+                *ty = cont_elem_ty(ct);
+                return call_rt2(lo, "__gt_list_get", h, k);
+            }
+            return conv_error(lo, e, ty, "at 的第一个实参必须是容器");
+        }
+        if (strcmp(nm, "insert") == 0) {
+            uint8_t ct = ATY_UNKNOWN, kt = ATY_UNKNOWN, vt = ATY_UNKNOWN;
+            int32_t h, k, v;
+            if (nargs < 2) return conv_error(lo, e, ty, "insert 需要至少 2 个实参");
+            h = lower_expr(lo, e->u.call.args[0], &ct);
+            if (is_map_ty(ct)) {
+                if (nargs != 3) return conv_error(lo, e, ty, "insert(map, k, v) 需要 3 个实参");
+                k = lower_expr(lo, e->u.call.args[1], &kt);
+                v = lower_expr(lo, e->u.call.args[2], &vt);
+                call_rt3(lo, "__gt_map_insert", h, k, v);
+            } else if (is_set_ty(ct)) {
+                k = lower_expr(lo, e->u.call.args[1], &kt);
+                k = cont_coerce(lo, ct, k, kt, e->u.call.args[1]);
+                refine_cont(lo, e->u.call.args[0], ct, kt, 2);
+                call_rt2(lo, "__gt_set_insert", h, k);
+            } else {
+                return conv_error(lo, e, ty, "insert 的第一个实参必须是 map 或 set");
+            }
+            *ty = ATY_VOID;
+            {
+                int32_t d = new_vreg(lo);
+                emit_move_imm(lo, d, 0);
+                return d;
+            }
+        }
+        if (strcmp(nm, "has") == 0 || strcmp(nm, "contains") == 0) {
+            uint8_t ct = ATY_UNKNOWN, kt = ATY_UNKNOWN;
+            int32_t h, k;
+            if (nargs != 2) return conv_error(lo, e, ty, "has 需要 2 个实参");
+            h = lower_expr(lo, e->u.call.args[0], &ct);
+            k = lower_expr(lo, e->u.call.args[1], &kt);
+            *ty = ATY_BOOL;
+            if (is_map_ty(ct)) return call_rt2(lo, "__gt_map_has", h, k);
+            if (is_set_ty(ct)) return call_rt2(lo, "__gt_set_has", h, k);
+            if (is_list_ty(ct)) return call_rt2(lo, "__gt_list_has", h, k);
+            return conv_error(lo, e, ty, "has 的第一个实参必须是容器");
+        }
+        if (strcmp(nm, "remove") == 0) {
+            uint8_t ct = ATY_UNKNOWN, kt = ATY_UNKNOWN;
+            int32_t h, k;
+            if (nargs != 2) return conv_error(lo, e, ty, "remove 需要 2 个实参");
+            h = lower_expr(lo, e->u.call.args[0], &ct);
+            k = lower_expr(lo, e->u.call.args[1], &kt);
+            if (is_map_ty(ct)) call_rt2(lo, "__gt_map_remove", h, k);
+            else if (is_set_ty(ct)) call_rt2(lo, "__gt_set_remove", h, k);
+            else if (is_list_ty(ct)) call_rt2(lo, "__gt_list_remove", h, k);
+            else return conv_error(lo, e, ty, "remove 的第一个实参必须是容器");
+            *ty = ATY_VOID;
+            {
+                int32_t d = new_vreg(lo);
+                emit_move_imm(lo, d, 0);
+                return d;
+            }
+        }
+        if (strcmp(nm, "keys") == 0 || strcmp(nm, "values") == 0) {
+            uint8_t ct = ATY_UNKNOWN;
+            int32_t h;
+            uint8_t et;
+            if (nargs != 1) return conv_error(lo, e, ty, "keys/values 需要 1 个实参");
+            h = lower_expr(lo, e->u.call.args[0], &ct);
+            if (!is_map_ty(ct)) return conv_error(lo, e, ty, "keys/values 只能用于 map");
+            et = strcmp(nm, "keys") == 0 ? map_key_ty(ct) : map_val_ty(ct);
+            *ty = ensure_agg_ty(1, &et, 1);
+            return call_rt1(lo, strcmp(nm, "keys") == 0 ? "__gt_map_keys" : "__gt_map_values", h);
         }
     }
     if (e->u.call.callee->kind != AX_IDENT) {
@@ -1517,7 +2172,7 @@ static int32_t lower_call(Lo *lo, AstExpr *e, uint8_t *ty) {
     emit(lo, GT_OP_SAFEPOINT, NULL, 0);
     emit(lo, GT_OP_CALL, ops, 2 + nargs);
     *ty = sig->ret;
-    if (ATY_IS_AGG(sig->ret)) {
+    if (is_multi_ty(sig->ret)) {
         /* 聚合返回：被调方返回堆块指针，这里按槽数逐槽装载 */
         uint32_t slots = ty_slots(lo, sig->ret), k;
         int32_t base = alloc_fields(lo, slots);
@@ -1988,7 +2643,7 @@ static int32_t lower_field(Lo *lo, AstExpr *e, uint8_t *ty) {
     int32_t base = lower_expr(lo, e->u.field.base, &bt);
     StructDef *sd = struct_def_of_ty(lo, bt);
     int fi;
-    if (ATY_IS_TUPLE(bt)) {
+    if (is_tuple_ty(bt)) {
         TupleDef *td = tuple_def_of_ty(bt);
         long idx = -1;
         uint32_t k, off = 0;
@@ -2040,7 +2695,22 @@ static int32_t lower_index(Lo *lo, AstExpr *e, uint8_t *ty) {
         *ty = ATY_I64;
         return call_rt2(lo, "__gt_str_index", base, idx);
     }
-    lerr(lo, e->line, e->col, "E203", "下标暂支持 str（数组/列表/映射阶段补齐），实际是 %s", ty_name(lo, bt));
+    if (is_list_ty(bt) || is_set_ty(bt)) {
+        if (!is_list_ty(bt) && it != ATY_I64 && it != ATY_UNKNOWN) {
+            lerr(lo, e->line, e->col, "E201", "集合下标必须是整数，实际是 %s", ty_name(lo, it));
+        }
+        *ty = cont_elem_ty(bt);
+        return call_rt2(lo, "__gt_list_get", base, idx);
+    }
+    if (is_map_ty(bt)) {
+        uint8_t kt = map_key_ty(bt);
+        if (kt != ATY_UNKNOWN && it != ATY_UNKNOWN && kt != it) {
+            lerr(lo, e->line, e->col, "E202", "映射键类型应为 %s，实际是 %s", ty_name(lo, kt), ty_name(lo, it));
+        }
+        *ty = map_val_ty(bt);
+        return call_rt2(lo, "__gt_map_get", base, idx);
+    }
+    lerr(lo, e->line, e->col, "E203", "不支持的类型下标：%s", ty_name(lo, bt));
     *ty = ATY_UNKNOWN;
     {
         int32_t d = new_vreg(lo);
@@ -2060,8 +2730,12 @@ static int32_t lower_slice(Lo *lo, AstExpr *e, uint8_t *ty) {
         lt = ATY_I64;
     }
     if (e->u.slice.hi) hi_v = lower_expr(lo, e->u.slice.hi, &ht);
-    else {
-        hi_v = call_rt1(lo, "__gt_str_len", base);
+    else if (bt == ATY_STR || is_list_ty(bt) || is_set_ty(bt)) {
+        hi_v = call_rt1(lo, is_list_ty(bt) || is_set_ty(bt) ? "__gt_list_len" : "__gt_str_len", base);
+        ht = ATY_I64;
+    } else {
+        hi_v = new_vreg(lo);
+        emit_move_imm(lo, hi_v, 0);
         ht = ATY_I64;
     }
     if (bt == ATY_STR) {
@@ -2071,7 +2745,15 @@ static int32_t lower_slice(Lo *lo, AstExpr *e, uint8_t *ty) {
         *ty = ATY_STR;
         return call_rt3(lo, "__gt_str_slice", base, lo_v, hi_v);
     }
-    lerr(lo, e->line, e->col, "E203", "切片暂支持 str，实际是 %s", ty_name(lo, bt));
+    if (is_list_ty(bt) || is_set_ty(bt)) {
+        uint8_t et = cont_elem_ty(bt);
+        if ((lt != ATY_I64 && lt != ATY_UNKNOWN) || (ht != ATY_I64 && ht != ATY_UNKNOWN)) {
+            lerr(lo, e->line, e->col, "E201", "切片端点必须是整数");
+        }
+        *ty = ensure_agg_ty(1, &et, 1);
+        return call_rt3(lo, "__gt_list_slice", base, lo_v, hi_v);
+    }
+    lerr(lo, e->line, e->col, "E203", "不支持的类型切片：%s", ty_name(lo, bt));
     *ty = ATY_UNKNOWN;
     {
         int32_t d = new_vreg(lo);
@@ -2139,6 +2821,19 @@ static int32_t lower_expr(Lo *lo, AstExpr *e, uint8_t *out_ty) {
         return lower_slice(lo, e, out_ty);
     case AX_TUPLE:
         return lower_tuple(lo, e, out_ty);
+    case AX_LISTLIT:
+        return lower_list_lit(lo, e, out_ty);
+    case AX_COMPREH:
+        return lower_compreh(lo, e, out_ty);
+    case AX_RANGE: {
+        uint8_t lt = ATY_UNKNOWN, ht = ATY_UNKNOWN;
+        int32_t a = lower_expr(lo, e->u.rng.lo, &lt);
+        int32_t b = lower_expr(lo, e->u.rng.hi, &ht);
+        uint8_t et = ATY_I64;
+        int32_t h = call_rt2(lo, "__gt_range2", a, b);
+        *out_ty = ensure_agg_ty(1, &et, 1);
+        return h;
+    }
     default:
         *out_ty = ATY_UNKNOWN;
         {
@@ -2329,7 +3024,97 @@ static void lower_loop(Lo *lo, AstStmt *s) {
     gb(lo, end_b);
 }
 
+/* for v in 容器：list/set 遍历元素，map 遍历键，str 遍历字节 */
+static void lower_foreach(Lo *lo, AstStmt *s) {
+    uint8_t it = ATY_UNKNOWN;
+    int32_t src = lower_expr(lo, s->u.fors.lo, &it);
+    const char *lenfn = NULL, *getfn = NULL;
+    uint8_t et = ATY_UNKNOWN;
+    int32_t n, i_v, slot;
+    uint32_t cond_b, body_b, step_b, else_b, end_b;
+    PList normal_pl;
+    int level;
+
+    if (it == ATY_STR) {
+        lenfn = "__gt_str_len";
+        getfn = "__gt_str_index";
+        et = ATY_I64;
+    } else if (is_list_ty(it)) {
+        lenfn = "__gt_list_len";
+        getfn = "__gt_list_get";
+        et = cont_elem_ty(it);
+    } else if (is_set_ty(it)) {
+        lenfn = "__gt_set_len";
+        getfn = "__gt_set_at";
+        et = cont_elem_ty(it);
+    } else if (is_map_ty(it)) {
+        lenfn = "__gt_map_len";
+        getfn = "__gt_map_key_at";
+        et = map_key_ty(it);
+    } else {
+        lerr(lo, s->line, s->col, "E205", "不可遍历的类型：%s", ty_name(lo, it));
+        return;
+    }
+    if (et != ATY_UNKNOWN && is_multi_ty(et)) {
+        lerr(lo, s->line, s->col, "E203", "容器元素暂不支持聚合类型（%s）", ty_name(lo, et));
+        et = ATY_I64;
+    }
+    memset(&normal_pl, 0, sizeof(normal_pl));
+    push_scope(lo);
+    n = call_rt1(lo, lenfn, src);
+    i_v = new_vreg(lo);
+    emit_move_imm(lo, i_v, 0);
+    slot = new_vreg(lo);
+    declare_var(lo, s->u.fors.var, slot, et == ATY_UNKNOWN ? ATY_I64 : et, 1);
+    cond_b = mkblock(lo);
+    body_b = mkblock(lo);
+    emit_jmp(lo, cond_b);
+    gb(lo, cond_b);
+    level = lo->nloops;
+    memset(&lo->pl_brk[level], 0, sizeof(PList));
+    memset(&lo->pl_cont[level], 0, sizeof(PList));
+    lo->loop_label[level] = s->u.fors.label;
+    {
+        emit_cmp_jcc_pending(lo, i_v, n, GT_CC_GE, &normal_pl);
+    }
+    gb(lo, body_b);
+    emit_move(lo, slot, call_rt2(lo, getfn, src, i_v));
+    lo->nloops = level + 1;
+    {
+        uint32_t k;
+        for (k = 0; k < s->u.fors.nbody; k++) {
+            if (lo->cur_term) break;
+            lower_stmt(lo, s->u.fors.body[k]);
+        }
+    }
+    lo->nloops = level;
+    lo->loop_label[level] = NULL;
+    if (!lo->cur_term) emit_jmp_pending(lo, &lo->pl_cont[level]);
+    step_b = mkblock(lo);
+    else_b = mkblock(lo);
+    end_b = mkblock(lo);
+    plist_patch(lo, &lo->pl_cont[level], step_b);
+    plist_patch(lo, &lo->pl_brk[level], end_b);
+    plist_patch(lo, &normal_pl, else_b);
+    gb(lo, step_b);
+    {
+        int32_t one = new_vreg(lo);
+        emit_move_imm(lo, one, 1);
+        emit_bin(lo, GT_OP_ADD, i_v, i_v, one);
+        emit_jmp(lo, cond_b);
+    }
+    gb(lo, else_b);
+    lower_body(lo, s->u.fors.else_body, s->u.fors.nelse, 1);
+    if (!lo->cur_term) emit_jmp(lo, end_b);
+    gb(lo, end_b);
+    pop_scope(lo);
+}
+
 static void lower_for(Lo *lo, AstStmt *s) {
+    if (!s->u.fors.hi) {
+        lower_foreach(lo, s);
+        return;
+    }
     uint8_t lt = ATY_UNKNOWN, ht = ATY_UNKNOWN;
     int32_t lo_v = lower_expr(lo, s->u.fors.lo, &lt);
     int32_t hi_v = lower_expr(lo, s->u.fors.hi, &ht);
@@ -2478,7 +3263,7 @@ static void lower_field_assign(Lo *lo, AstStmt *s) {
 static void assign_var_from(Lo *lo, const char *name, uint16_t line, uint16_t col, int32_t val, uint8_t vt) {
     Var *v = lookup_var(lo, name);
     if (!v) {
-        if (ATY_IS_AGG(vt)) {
+        if (is_multi_ty(vt)) {
             uint32_t i, slots = ty_slots(lo, vt);
             int32_t nv = alloc_fields(lo, slots);
             for (i = 0; i < slots; i++) emit_move(lo, nv + (int32_t)i, val + (int32_t)i);
@@ -2496,7 +3281,7 @@ static void assign_var_from(Lo *lo, const char *name, uint16_t line, uint16_t co
         lerr(lo, line, col, "E204", "不可变变量 `%s` 不能赋值", name);
         return;
     }
-    if (ATY_IS_AGG(v->ty)) {
+    if (is_multi_ty(v->ty)) {
         uint32_t i, slots = ty_slots(lo, v->ty);
         if (vt != ATY_UNKNOWN && vt != v->ty) {
             lerr(lo, line, col, "E202", "赋值类型不兼容：%s ← %s", ty_name(lo, v->ty), ty_name(lo, vt));
@@ -2519,10 +3304,119 @@ static void assign_var_from(Lo *lo, const char *name, uint16_t line, uint16_t co
     emit_move(lo, v->vreg, val);
 }
 
+/* a[i] = v / a[i] += v：list/set 按下标写，map 按键写 */
+static void lower_index_assign(Lo *lo, AstStmt *s) {
+    Var *v = lookup_var(lo, s->u.assign.name);
+    uint8_t ct = ATY_UNKNOWN, it = ATY_UNKNOWN, vt = ATY_UNKNOWN;
+    int32_t h, idx, val;
+    if (!v) {
+        lerr(lo, s->line, s->col, "E101", "未定义的变量 `%s`", s->u.assign.name);
+        return;
+    }
+    ct = v->ty;
+    if (!is_list_ty(ct) && !is_set_ty(ct) && !is_map_ty(ct)) {
+        lerr(lo, s->line, s->col, "E203", "下标赋值要求 list/set/map 变量，实际是 %s", ty_name(lo, ct));
+        return;
+    }
+    h = v->vreg;
+    idx = lower_expr(lo, s->u.assign.index, &it);
+    if (is_map_ty(ct) && map_key_ty(ct) != ATY_UNKNOWN && it != ATY_UNKNOWN &&
+        map_key_ty(ct) != it) {
+        int ok = 0;
+        int32_t cv = coerce_num(lo, idx, it, map_key_ty(ct), &ok);
+        if (!ok) {
+            lerr(lo, s->line, s->col, "E202", "映射键应为 %s，实际是 %s", ty_name(lo, map_key_ty(ct)),
+                 ty_name(lo, it));
+            return;
+        }
+        idx = cv;
+    }
+    val = lower_expr(lo, s->u.assign.value, &vt);
+    if (is_map_ty(ct)) {
+        uint8_t kt = map_key_ty(ct), mt = map_val_ty(ct);
+        if (kt == ATY_UNKNOWN || mt == ATY_UNKNOWN) {
+            uint8_t et[2];
+            et[0] = kt == ATY_UNKNOWN ? (it == ATY_UNKNOWN ? ATY_I64 : it) : kt;
+            et[1] = mt == ATY_UNKNOWN ? (vt == ATY_UNKNOWN ? ATY_I64 : vt) : mt;
+            v->ty = ensure_agg_ty(3, et, 2);
+            ct = v->ty;
+        }
+    } else if ((is_list_ty(ct) || is_set_ty(ct)) && cont_elem_ty(ct) == ATY_UNKNOWN && vt != ATY_UNKNOWN) {
+        uint8_t et = vt;
+        uint8_t kind = is_set_ty(ct) ? 2 : 1;
+        v->ty = ensure_agg_ty(kind, &et, 1);
+        ct = v->ty;
+    }
+    if (is_map_ty(ct)) {
+        uint8_t want = map_val_ty(ct);
+        if (s->u.assign.op != GT_TK_ASSIGN) {
+            int32_t cur = call_rt2(lo, "__gt_map_get", h, idx);
+            GtOp op = GT_OP_ADD;
+            int32_t t;
+            if (want != ATY_UNKNOWN && vt != ATY_UNKNOWN && want != vt) {
+                int ok = 0;
+                val = coerce_num(lo, val, vt, want, &ok);
+                if (!ok) {
+                    lerr(lo, s->line, s->col, "E202", "映射值类型不匹配");
+                    return;
+                }
+            }
+            switch ((GtTok)s->u.assign.op) {
+            case GT_TK_PLUSEQ: op = GT_OP_ADD; break;
+            case GT_TK_MINUSEQ: op = GT_OP_SUB; break;
+            case GT_TK_STAREQ: op = GT_OP_MUL; break;
+            case GT_TK_SLASHEQ: op = GT_OP_DIV; break;
+            case GT_TK_PERCENTEQ: op = GT_OP_MOD; break;
+            default: op = GT_OP_ADD; break;
+            }
+            t = new_vreg(lo);
+            emit_bin(lo, op, t, cur, val);
+            val = t;
+        }
+        call_rt3(lo, "__gt_map_insert", h, idx, val);
+        return;
+    }
+    /* list/set：按下标写 */
+    if (s->u.assign.op != GT_TK_ASSIGN) {
+        uint8_t et = cont_elem_ty(ct);
+        int32_t cur = call_rt2(lo, "__gt_list_get", h, idx);
+        GtOp op = GT_OP_ADD;
+        int32_t t;
+        if (et != ATY_UNKNOWN && vt != ATY_UNKNOWN && et != vt) {
+            int ok = 0;
+            val = coerce_num(lo, val, vt, et, &ok);
+            if (!ok) {
+                lerr(lo, s->line, s->col, "E202", "容器元素类型不匹配");
+                return;
+            }
+        }
+        switch ((GtTok)s->u.assign.op) {
+        case GT_TK_PLUSEQ: op = GT_OP_ADD; break;
+        case GT_TK_MINUSEQ: op = GT_OP_SUB; break;
+        case GT_TK_STAREQ: op = GT_OP_MUL; break;
+        case GT_TK_SLASHEQ: op = GT_OP_DIV; break;
+        case GT_TK_PERCENTEQ: op = GT_OP_MOD; break;
+        default: op = GT_OP_ADD; break;
+        }
+        t = new_vreg(lo);
+        emit_bin(lo, op, t, cur, val);
+        val = t;
+    } else {
+        uint8_t et = cont_elem_ty(ct);
+        val = cont_coerce(lo, ct, val, vt, s->u.assign.value);
+        (void)et;
+    }
+    call_rt3(lo, "__gt_list_set", h, idx, val);
+}
+
 static void lower_assign(Lo *lo, AstStmt *s) {
     Var *v = lookup_var(lo, s->u.assign.name);
     uint8_t vt = ATY_UNKNOWN;
     int32_t val;
+    if (s->u.assign.index) {
+        lower_index_assign(lo, s);
+        return;
+    }
     if (s->u.assign.field) {
         lower_field_assign(lo, s);
         return;
@@ -2621,7 +3515,7 @@ static void lower_let(Lo *lo, AstStmt *s) {
     if (decl == ATY_VOID || init_ty == ATY_VOID) {
         lerr(lo, s->line, s->col, "E201", "变量 `%s` 不能是 void", s->u.let.name);
     }
-    if (ATY_IS_AGG(ty)) {
+    if (is_multi_ty(ty)) {
         uint32_t i, slots = ty_slots(lo, ty);
         int32_t nv = alloc_fields(lo, slots);
         if (init_ty == ty) {
@@ -3007,7 +3901,7 @@ static void collect_sigs(Lo *g, const AstProgram *prog) {
             sig.ptypes[k] = af->params[k].has_ty
                                 ? resolve_type(g, af->params[k].ty, af->params[k].tyname, af->params[k].line, 1)
                                 : ATY_I64;
-            if (ATY_IS_AGG(sig.ptypes[k])) {
+            if (is_multi_ty(sig.ptypes[k])) {
                 gt_diag(GT_DIAG_ERROR, "%s:%u:1: E601: 暂不支持聚合类型参数（`%s` 的参数 `%s`）", g->srcname,
                         (unsigned)af->params[k].line, af->name, af->params[k].name);
                 g->errors++;

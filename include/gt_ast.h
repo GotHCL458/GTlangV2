@@ -167,6 +167,9 @@ typedef enum AstExprKind {
     AX_INDEX,
     AX_SLICE,
     AX_TUPLE,
+    AX_LISTLIT,
+    AX_COMPREH,
+    AX_RANGE,
     AX_ERROR
 } AstExprKind;
 
@@ -312,6 +315,19 @@ typedef struct AstExpr {
             struct AstExpr **elems;
             uint32_t n;
         } tup;
+        struct {
+            struct AstExpr **elems;
+            uint32_t n;
+        } list;
+        struct {
+            struct AstExpr *expr;
+            char *var;
+            struct AstExpr *iter;
+            struct AstExpr *cond;
+        } comp;
+        struct {
+            struct AstExpr *lo, *hi;
+        } rng;
     } u;
 } AstExpr;
 
@@ -356,6 +372,7 @@ typedef struct AstStmt {
             char *field; /* 非 NULL 表示 name.field 赋值 */
             uint8_t op;  /* GT_TK_ASSIGN 或复合赋值 token */
             uint8_t inc; /* 0 / +1 / -1 */
+            struct AstExpr *index; /* 非 NULL 表示 name[index] 赋值 */
             struct AstExpr *value;
         } assign;
         struct {

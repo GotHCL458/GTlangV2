@@ -16,6 +16,7 @@ typedef struct Ps {
     /* 预扫描得到的结构体名，用于区分 `Name { ... }` 与普通块 */
     char **struct_names;
     uint32_t n_struct_names;
+    int no_cond_if; /* 列表推导的迭代表达式内不解析三元 if */
 } Ps;
 
 static char *dup_text(const char *s);
@@ -155,6 +156,48 @@ static const char *ast_ty_text(AstType t) {
     }
 }
 
+/* 容器/数组类型：list[T] / set[T] / map[K,V] / [T; N]。统一归一化为名字串，
+ * 由降级期合成参数化类型表项（[T; N] 按 list 表示，长度取字面量元素个数）。 */
+static AstType parse_container_type(Ps *p, const char *tag, char **out_name) {
+    char buf[320];
+    size_t len = 0;
+    len += (size_t)snprintf(buf, sizeof(buf), "%s[", tag);
+    if (!expect(p, GT_TK_LBRACKET, "[")) return ATY_OTHER;
+    for (;;) {
+        char *sub = NULL;
+        AstType st = parse_type(p, &sub);
+        const char *nm;
+        if (p->failed) {
+            free(sub);
+            return ATY_OTHER;
+        }
+        nm = sub ? sub : ast_ty_text(st);
+        if (len + strlen(nm) + 3 >= sizeof(buf)) {
+            free(sub);
+            perr(p, cur(p), "容器类型过长");
+            return ATY_OTHER;
+        }
+        if (len && buf[len - 1] != '[') buf[len++] = ',';
+        memcpy(buf + len, nm, strlen(nm));
+        len += strlen(nm);
+        free(sub);
+        if (accept(p, GT_TK_COMMA)) continue;
+        break;
+    }
+    if (accept(p, GT_TK_SEMI)) {
+        /* [T; N] 的长度：解析后丢弃（统一按 list 表示） */
+        if (!accept(p, GT_TK_INT)) {
+            perr(p, cur(p), "数组长度必须是整数字面量");
+            return ATY_OTHER;
+        }
+    }
+    if (!expect(p, GT_TK_RBRACKET, "]")) return ATY_OTHER;
+    buf[len++] = ']';
+    buf[len] = '\0';
+    if (out_name) *out_name = dup_text(buf);
+    return ATY_OTHER;
+}
+
 /* 解析类型：内建类型返回 AstType；未知标识符按结构体名保留到 tyname，降级期再解析。
  * 元组类型 (T1, T2, ...) 归一化为名字串 "(T1,T2,...)"，由降级期合成元组表项。 */
 static AstType parse_type(Ps *p, char **out_name) {
@@ -164,6 +207,10 @@ static AstType parse_type(Ps *p, char **out_name) {
     if (at(p, GT_TK_AMP)) {
         perr_unsupported(p, "借用类型 &T");
         return ATY_OTHER;
+    }
+    if (at(p, GT_TK_LBRACKET)) {
+        AstType at = parse_container_type(p, "arr", out_name);
+        return at;
     }
     if (at(p, GT_TK_LPAREN)) {
         char buf[512];
@@ -203,6 +250,34 @@ static AstType parse_type(Ps *p, char **out_name) {
     }
     if (t->kind != GT_TK_IDENT) {
         perr(p, t, "期望类型名，实际是 %s", gt_tok_name((GtTok)t->kind));
+        return ATY_OTHER;
+    }
+    if ((strcmp(t->text, "list") == 0 || strcmp(t->text, "List") == 0) && peek(p, 1)->kind == GT_TK_LBRACKET) {
+        advance(p);
+        return parse_container_type(p, "list", out_name);
+    }
+    if ((strcmp(t->text, "set") == 0 || strcmp(t->text, "Set") == 0) && peek(p, 1)->kind == GT_TK_LBRACKET) {
+        advance(p);
+        return parse_container_type(p, "set", out_name);
+    }
+    if ((strcmp(t->text, "map") == 0 || strcmp(t->text, "Map") == 0 || strcmp(t->text, "dict") == 0) &&
+        peek(p, 1)->kind == GT_TK_LBRACKET) {
+        advance(p);
+        return parse_container_type(p, "map", out_name);
+    }
+    if (strcmp(t->text, "list") == 0 || strcmp(t->text, "List") == 0) {
+        advance(p);
+        if (out_name) *out_name = dup_text("list[?]");
+        return ATY_OTHER;
+    }
+    if (strcmp(t->text, "set") == 0 || strcmp(t->text, "Set") == 0) {
+        advance(p);
+        if (out_name) *out_name = dup_text("set[?]");
+        return ATY_OTHER;
+    }
+    if (strcmp(t->text, "map") == 0 || strcmp(t->text, "Map") == 0 || strcmp(t->text, "dict") == 0) {
+        advance(p);
+        if (out_name) *out_name = dup_text("map[?,?]");
         return ATY_OTHER;
     }
     advance(p);
@@ -602,9 +677,69 @@ static AstExpr *parse_primary(Ps *p) {
     case GT_TK_TRY:
         perr_unsupported(p, "try 表达式");
         return NULL;
-    case GT_TK_LBRACKET:
-        perr_unsupported(p, "数组/列表字面量");
-        return NULL;
+    case GT_TK_LBRACKET: {
+        AstExpr *e = new_expr(AX_LISTLIT, t->line, t->col);
+        GtToken *lb = t;
+        advance(p);
+        if (accept(p, GT_TK_RBRACKET)) return e;
+        {
+            AstExpr *first = parse_expr(p, 0);
+            if (!first) return NULL;
+            if (at(p, GT_TK_FOR)) {
+                AstExpr *c = new_expr(AX_COMPREH, lb->line, lb->col);
+                c->u.comp.expr = first;
+                advance(p);
+                if (!at(p, GT_TK_IDENT)) {
+                    perr(p, cur(p), "列表推导期望循环变量名");
+                    return NULL;
+                }
+                c->u.comp.var = dup_text(cur(p)->text);
+                advance(p);
+                if (!expect(p, GT_TK_IN, "in")) return NULL;
+                p->no_cond_if++;
+                c->u.comp.iter = parse_expr(p, 0);
+                if (!c->u.comp.iter) {
+                    p->no_cond_if--;
+                    return NULL;
+                }
+                if (accept(p, GT_TK_DOTDOT)) {
+                    AstExpr *r = new_expr(AX_RANGE, lb->line, lb->col);
+                    r->u.rng.lo = c->u.comp.iter;
+                    r->u.rng.hi = parse_expr(p, 0);
+                    if (!r->u.rng.hi) {
+                        p->no_cond_if--;
+                        return NULL;
+                    }
+                    c->u.comp.iter = r;
+                }
+                p->no_cond_if--;
+                if (accept(p, GT_TK_IF)) {
+                    c->u.comp.cond = parse_expr(p, 0);
+                    if (!c->u.comp.cond) return NULL;
+                }
+                if (!expect(p, GT_TK_RBRACKET, "]")) return NULL;
+                return c;
+            }
+            e->u.list.elems = (AstExpr **)gt_xrealloc(e->u.list.elems, sizeof(AstExpr *));
+            e->u.list.elems[e->u.list.n++] = first;
+            while (accept(p, GT_TK_COMMA)) {
+                AstExpr *nx;
+                if (at(p, GT_TK_RBRACKET)) break;
+                nx = parse_expr(p, 0);
+                if (!nx) {
+                    free_expr(e);
+                    return NULL;
+                }
+                e->u.list.elems = (AstExpr **)gt_xrealloc(e->u.list.elems, sizeof(AstExpr *) * (e->u.list.n + 1));
+                e->u.list.elems[e->u.list.n++] = nx;
+            }
+            if (!expect(p, GT_TK_RBRACKET, "]")) {
+                free_expr(e);
+                return NULL;
+            }
+            return e;
+        }
+    }
     case GT_TK_PIPE:
     case GT_TK_OROR:
         perr_unsupported(p, "闭包");
@@ -1014,7 +1149,7 @@ static AstExpr *parse_expr(Ps *p, int min_prec) {
         bin->u.bin.r = rhs;
         lhs = bin;
     }
-    if (min_prec == 0 && at(p, GT_TK_IF) && !cur(p)->starts_line) {
+    if (min_prec == 0 && !p->no_cond_if && at(p, GT_TK_IF) && !cur(p)->starts_line) {
         GtToken *kw = advance(p);
         AstExpr *e = new_expr(AX_IF, kw->line, kw->col);
         AstExpr *cond = parse_expr(p, 0);
@@ -1272,12 +1407,10 @@ static AstStmt *parse_stmt(Ps *p) {
         if (!expect(p, GT_TK_IN, "in")) return NULL;
         s->u.fors.lo = parse_expr(p, 0);
         if (!s->u.fors.lo) return NULL;
-        if (!accept(p, GT_TK_DOTDOT)) {
-            perr_unsupported(p, "容器遍历 for x in 容器（仅支持 a..b 范围）");
-            return NULL;
+        if (accept(p, GT_TK_DOTDOT)) {
+            s->u.fors.hi = parse_expr(p, 0);
+            if (!s->u.fors.hi) return NULL;
         }
-        s->u.fors.hi = parse_expr(p, 0);
-        if (!s->u.fors.hi) return NULL;
         {
             AstStmt *blk = parse_block(p);
             if (!blk) return NULL;
@@ -1404,6 +1537,12 @@ static AstStmt *parse_stmt(Ps *p) {
                 s = new_stmt(AS_ASSIGN, op->line, op->col);
                 s->u.assign.name = dup_text(e->u.field.base->u.ident.name);
                 s->u.assign.field = dup_text(e->u.field.name);
+                free_expr(e);
+            } else if (e->kind == AX_INDEX && e->u.index.base->kind == AX_IDENT) {
+                s = new_stmt(AS_ASSIGN, op->line, op->col);
+                s->u.assign.name = dup_text(e->u.index.base->u.ident.name);
+                s->u.assign.index = e->u.index.index;
+                e->u.index.index = NULL;
                 free_expr(e);
             } else {
                 perr(p, op, "赋值左侧必须是变量或变量字段（下标赋值暂不支持）");
@@ -1761,6 +1900,7 @@ static void free_body(AstStmt **body, uint32_t n) {
         case AS_ASSIGN:
             free(s->u.assign.name);
             free(s->u.assign.field);
+            free_expr(s->u.assign.index);
             free_expr(s->u.assign.value);
             break;
         case AS_IF:
@@ -1955,6 +2095,23 @@ static void free_expr(AstExpr *e) {
             for (i = 0; i < e->u.tup.n; i++) free_expr(e->u.tup.elems[i]);
             free(e->u.tup.elems);
         }
+        break;
+    case AX_LISTLIT:
+        {
+            uint32_t i;
+            for (i = 0; i < e->u.list.n; i++) free_expr(e->u.list.elems[i]);
+            free(e->u.list.elems);
+        }
+        break;
+    case AX_COMPREH:
+        free_expr(e->u.comp.expr);
+        free(e->u.comp.var);
+        free_expr(e->u.comp.iter);
+        free_expr(e->u.comp.cond);
+        break;
+    case AX_RANGE:
+        free_expr(e->u.rng.lo);
+        free_expr(e->u.rng.hi);
         break;
     default:
         break;

@@ -1003,6 +1003,19 @@ static void test_front_check(void) {
                                 "fn main() -> i64 { p, q = f(4)\n return p + q }\n") == 0);
     CHECK(gt_front_check_source("tuplebad.gt",
                                 "fn main() -> i64 { let (a, b) = 1\n return 0 }\n") > 0);
+    CHECK(gt_front_check_source("list.gt",
+                                "fn main() -> i64 { xs := [1, 2, 3]\n push(xs, 4)\n put(xs[0])\n"
+                                " put(xs[1..3])\n return len(xs) }\n") == 0);
+    CHECK(gt_front_check_source("setmap.gt",
+                                "fn main() -> i64 { s := set()\n insert(s, 1)\n m := map()\n"
+                                " m[\"a\"] = 2\n put(has(s, 1))\n put(m[\"a\"])\n return len(m) }\n") == 0);
+    CHECK(gt_front_check_source("compreh.gt",
+                                "fn main() -> i64 { xs := [x * x for x in 0..4]\n"
+                                " ys := [x for x in 0..6 if x % 2 == 0]\n put(xs)\n put(ys)\n return 0 }\n") == 0);
+    CHECK(gt_front_check_source("foreach.gt",
+                                "fn main() -> i64 { n := 0\n for v in [1, 2, 3] { n += v }\n return n }\n") == 0);
+    CHECK(gt_front_check_source("listbad.gt",
+                                "fn main() -> i64 { xs := 1\n return xs[0] }\n") > 0);
 }
 
 static void test_front_build(void) {
