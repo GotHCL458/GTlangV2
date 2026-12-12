@@ -64,6 +64,13 @@ typedef struct ImpCtx {
     int depth;
 } ImpCtx;
 
+static char *imp_strdup(const char *s) {
+    size_t n = strlen(s) + 1;
+    char *d = (char *)malloc(n);
+    if (d) memcpy(d, s, n);
+    return d;
+}
+
 static const char *k_stdlib_mods[] = {"math",  "string", "file",   "os",   "json",  "toml",  "net",
                                       "http",  "web",    "sql",    "rand", "random", "crypto", "entropy",
                                       "session", "core", "ast",    "sys",  "io",    "time",  "decimal"};
@@ -116,7 +123,7 @@ static bool imp_stack_push(ImpCtx *c, const char *p) {
         c->capstack = c->capstack ? c->capstack * 2 : 8;
         c->stack = (char **)realloc(c->stack, sizeof(char *) * c->capstack);
     }
-    c->stack[c->nstack++] = strdup(p);
+    c->stack[c->nstack++] = imp_strdup(p);
     return true;
 }
 
@@ -139,7 +146,7 @@ static void imp_mark(ImpCtx *c, const char *p) {
         c->caploaded = c->caploaded ? c->caploaded * 2 : 8;
         c->loaded = (char **)realloc(c->loaded, sizeof(char *) * c->caploaded);
     }
-    c->loaded[c->nloaded++] = strdup(p);
+    c->loaded[c->nloaded++] = imp_strdup(p);
 }
 
 static void imp_ctx_free(ImpCtx *c) {
@@ -176,7 +183,7 @@ static char *imp_dir_of(const char *path) {
     const char *cut = a > b ? a : b;
     char *d;
     size_t n;
-    if (!cut) return strdup(".");
+    if (!cut) return imp_strdup(".");
     n = (size_t)(cut - path);
     if (n == 0) n = 1;
     d = (char *)malloc(n + 1);
@@ -198,12 +205,12 @@ static char *imp_resolve(ImpCtx *c, const char *base_dir, char **segs, uint32_t 
         txt = imp_read_file(cand, &len);
         if (txt) {
             free(txt);
-            return strdup(cand);
+            return imp_strdup(cand);
         }
         txt = imp_read_file(file, &len);
         if (txt) {
             free(txt);
-            return strdup(file);
+            return imp_strdup(file);
         }
         return NULL;
     }
@@ -216,13 +223,13 @@ static char *imp_resolve(ImpCtx *c, const char *base_dir, char **segs, uint32_t 
     txt = imp_read_file(cand, &len);
     if (txt) {
         free(txt);
-        return strdup(cand);
+        return imp_strdup(cand);
     }
     snprintf(cand, sizeof(cand), "%s/%s/mod.gt", base_dir, rel);
     txt = imp_read_file(cand, &len);
     if (txt) {
         free(txt);
-        return strdup(cand);
+        return imp_strdup(cand);
     }
     {
         const char *gp = getenv("GT_PATH");
@@ -239,13 +246,13 @@ static char *imp_resolve(ImpCtx *c, const char *base_dir, char **segs, uint32_t 
                     txt = imp_read_file(cand, &len);
                     if (txt) {
                         free(txt);
-                        return strdup(cand);
+                        return imp_strdup(cand);
                     }
                     snprintf(cand, sizeof(cand), "%s/%s/mod.gt", dir, rel);
                     txt = imp_read_file(cand, &len);
                     if (txt) {
                         free(txt);
-                        return strdup(cand);
+                        return imp_strdup(cand);
                     }
                 }
                 if (!end) break;
@@ -418,7 +425,7 @@ static char *imp_process(ImpCtx *c, const char *name, const char *src, const cha
         c->depth--;
         return NULL;
     }
-    work = strdup(src);
+    work = imp_strdup(src);
     /* 逐行：import 行处理，其余行保留（稍后做别名前缀清理） */
     line = work;
     while (line && *line) {
@@ -487,7 +494,7 @@ static char *imp_process(ImpCtx *c, const char *name, const char *src, const cha
         free(prelude.d);
         free(mods.d);
         c->depth--;
-        return out.d ? out.d : strdup("");
+        return out.d ? out.d : imp_strdup("");
     }
 }
 
