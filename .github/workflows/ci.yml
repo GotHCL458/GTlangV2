@@ -189,39 +189,7 @@ jobs:
           test "$(/tmp/dec32)" = "$expect"
       - name: random/json/toml/entropy/core（Linux 原生输出断言）
         run: |
-          expect="$(cat <<'EOF'
-true
-true
-true
-true
-true
-true
-true
-"he said \"hi\"\n"
-a
-b
-1
-1
-42
-true
-null
-[1, 2, 3]
-{"a": 1, "b": 2}
-{"a":1,"b":[2,3]}
-{
-  "a": 1
-}
-a=1;b=x
-a = "1"
-b = "x"
-
-16
-36
-true
-gtc 0.0.1-d
-hi
-EOF
-)"
+          expect="$(printf 'true\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\n"he said \\"hi\\"\\n"\na\nb\n1\n1\n42\ntrue\nnull\n[1, 2, 3]\n{"a": 1, "b": 2}\n{"a":1,"b":[2,3]}\n{\n  "a": 1\n}\na=1;b=x\na = "1"\nb = "x"\n\n16\n36\ntrue\ngtc 0.0.1-d\nhi')"
           ./build/gtc build tests/gt/randjson.gt --target=x86_64-linux -o /tmp/rj64
           test "$(/tmp/rj64)" = "$expect"
           ./build/gtc build tests/gt/randjson.gt --target=i686-linux -o /tmp/rj32
@@ -455,39 +423,7 @@ EOF
       - name: random/json/toml/entropy/core（PE32+/PE32 原生输出断言）
         shell: bash
         run: |
-          expect="$(cat <<'EOF'
-true
-true
-true
-true
-true
-true
-true
-"he said \"hi\"\n"
-a
-b
-1
-1
-42
-true
-null
-[1, 2, 3]
-{"a": 1, "b": 2}
-{"a":1,"b":[2,3]}
-{
-  "a": 1
-}
-a=1;b=x
-a = "1"
-b = "x"
-
-16
-36
-true
-gtc 0.0.1-d
-hi
-EOF
-)"
+          expect="$(printf 'true\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\n"he said \\"hi\\"\\n"\na\nb\n1\n1\n42\ntrue\nnull\n[1, 2, 3]\n{"a": 1, "b": 2}\n{"a":1,"b":[2,3]}\n{\n  "a": 1\n}\na=1;b=x\na = "1"\nb = "x"\n\n16\n36\ntrue\ngtc 0.0.1-d\nhi')"
           ./build/gtc.exe build tests/gt/randjson.gt --target=x86_64-win64 -o rj64.exe
           test "$(./rj64.exe)" = "$expect"
           ./build/gtc.exe build tests/gt/randjson.gt --target=i686-win32 -o rj32.exe
