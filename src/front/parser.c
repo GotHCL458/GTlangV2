@@ -107,6 +107,8 @@ static AstStmt *new_stmt(uint8_t kind, uint16_t line, uint16_t col) {
 }
 
 static void free_expr(AstExpr *e);
+static void free_pat(AstPattern *p);
+static AstStmt *parse_if_stmt(Ps *p);
 
 static void push_stmt(AstStmt ***arr, uint32_t *n, AstStmt *s) {
     *arr = (AstStmt **)gt_xrealloc(*arr, sizeof(AstStmt *) * (*n + 1));
@@ -126,6 +128,11 @@ static void push_const(AstProgram *prog, AstConst *c) {
 static void push_struct(AstProgram *prog, AstStruct *s) {
     prog->structs = (AstStruct **)gt_xrealloc(prog->structs, sizeof(AstStruct *) * (prog->nstructs + 1));
     prog->structs[prog->nstructs++] = s;
+}
+
+static void push_enum(AstProgram *prog, AstEnum *e) {
+    prog->enums = (AstEnum **)gt_xrealloc(prog->enums, sizeof(AstEnum *) * (prog->nenums + 1));
+    prog->enums[prog->nenums++] = e;
 }
 
 /* ---------------- 表达式 ---------------- */
@@ -228,6 +235,8 @@ static bool is_line_breaker(GtTok k) {
 }
 
 static AstStmt *parse_block(Ps *p);
+static AstPattern *parse_pattern(Ps *p);
+static AstExpr *parse_match_expr(Ps *p);
 
 static AstExpr *parse_if_expr(Ps *p) {
     GtToken *kw = advance(p); /* if */
@@ -345,8 +354,7 @@ static AstExpr *parse_primary(Ps *p) {
     case GT_TK_IF:
         return parse_if_expr(p);
     case GT_TK_MATCH:
-        perr_unsupported(p, "match 表达式");
-        return NULL;
+        return parse_match_expr(p);
     case GT_TK_DO:
         perr_unsupported(p, "do 块表达式");
         return NULL;
@@ -403,6 +411,193 @@ static AstExpr *parse_struct_lit(Ps *p, AstExpr *ident) {
     return e;
 }
 
+/* ---------------- 模式与 match ---------------- */
+
+static AstPattern *new_pat(uint8_t kind, uint16_t line, uint16_t col) {
+    AstPattern *p = (AstPattern *)gt_xcalloc(1, sizeof(AstPattern));
+    p->kind = kind;
+    p->line = line;
+    p->col = col;
+    return p;
+}
+
+static AstExpr *parse_pat_literal(Ps *p) {
+    GtToken *t = cur(p);
+    if (at(p, GT_TK_MINUS)) {
+        AstExpr *e;
+        advance(p);
+        if (!at(p, GT_TK_INT)) {
+            perr(p, cur(p), "期望整数，实际是 %s", gt_tok_name((GtTok)cur(p)->kind));
+            return NULL;
+        }
+        e = new_expr(AX_INT, t->line, t->col);
+        e->u.ival = (int64_t)(0 - (uint64_t)cur(p)->ival);
+        advance(p);
+        return e;
+    }
+    switch ((GtTok)t->kind) {
+    case GT_TK_INT: {
+        AstExpr *e = new_expr(AX_INT, t->line, t->col);
+        e->u.ival = t->ival;
+        advance(p);
+        return e;
+    }
+    case GT_TK_TRUE:
+    case GT_TK_FALSE: {
+        AstExpr *e = new_expr(AX_BOOL, t->line, t->col);
+        e->u.ival = (t->kind == GT_TK_TRUE);
+        advance(p);
+        return e;
+    }
+    case GT_TK_STRING: {
+        AstExpr *e = new_expr(AX_STR, t->line, t->col);
+        e->u.str = dup_text(t->text);
+        advance(p);
+        return e;
+    }
+    default:
+        perr(p, t, "期望模式字面量，实际是 %s", gt_tok_name((GtTok)t->kind));
+        return NULL;
+    }
+}
+
+static AstPattern *parse_pattern_atom(Ps *p) {
+    GtToken *t = cur(p);
+    if (at(p, GT_TK_IDENT)) {
+        char *name = dup_text(t->text);
+        advance(p);
+        if (strcmp(name, "_") == 0) {
+            free(name);
+            return new_pat(AP_WILD, t->line, t->col);
+        }
+        if (accept(p, GT_TK_COLONCOLON)) {
+            AstPattern *pat;
+            if (!at(p, GT_TK_IDENT)) {
+                perr(p, cur(p), "期望变体名，实际是 %s", gt_tok_name((GtTok)cur(p)->kind));
+                free(name);
+                return NULL;
+            }
+            pat = new_pat(AP_VARIANT, t->line, t->col);
+            pat->u.variant.ename = name;
+            pat->u.variant.vname = dup_text(cur(p)->text);
+            advance(p);
+            if (accept(p, GT_TK_LPAREN)) {
+                while (!at(p, GT_TK_RPAREN) && !at(p, GT_TK_EOF)) {
+                    AstPattern *sub = parse_pattern(p);
+                    if (!sub) return NULL;
+                    pat->u.variant.args = (AstPattern **)gt_xrealloc(
+                        pat->u.variant.args, sizeof(AstPattern *) * (pat->u.variant.nargs + 1));
+                    pat->u.variant.args[pat->u.variant.nargs++] = sub;
+                    if (!accept(p, GT_TK_COMMA)) break;
+                }
+                if (!expect(p, GT_TK_RPAREN, ")")) return NULL;
+            }
+            return pat;
+        }
+        if (at(p, GT_TK_LPAREN)) {
+            perr_unsupported(p, "内建 Option/Result 模式（Some/None/Ok/Err）");
+            free(name);
+            return NULL;
+        }
+        {
+            AstPattern *pat = new_pat(AP_BIND, t->line, t->col);
+            pat->u.bind.name = name;
+            return pat;
+        }
+    }
+    if (at(p, GT_TK_INT) || at(p, GT_TK_TRUE) || at(p, GT_TK_FALSE) || at(p, GT_TK_STRING) ||
+        at(p, GT_TK_MINUS)) {
+        AstExpr *lo = parse_pat_literal(p);
+        AstPattern *pat;
+        if (!lo) return NULL;
+        if (accept(p, GT_TK_DOTDOT)) {
+            AstExpr *hi = parse_pat_literal(p);
+            if (!hi) return NULL;
+            pat = new_pat(AP_RANGE, lo->line, lo->col);
+            pat->u.range.lo = lo;
+            pat->u.range.hi = hi;
+            return pat;
+        }
+        pat = new_pat(AP_LIT, lo->line, lo->col);
+        pat->u.lit = lo;
+        return pat;
+    }
+    perr(p, t, "期望模式，实际是 %s", gt_tok_name((GtTok)t->kind));
+    return NULL;
+}
+
+static AstPattern *parse_pattern(Ps *p) {
+    AstPattern *first = parse_pattern_atom(p);
+    if (!first) return NULL;
+    if (!at(p, GT_TK_PIPE)) return first;
+    {
+        AstPattern *or_pat = new_pat(AP_OR, first->line, first->col);
+        or_pat->u.orp.items = (AstPattern **)gt_xcalloc(1, sizeof(AstPattern *));
+        or_pat->u.orp.items[0] = first;
+        or_pat->u.orp.n = 1;
+        while (accept(p, GT_TK_PIPE)) {
+            AstPattern *a = parse_pattern_atom(p);
+            if (!a) return NULL;
+            or_pat->u.orp.items = (AstPattern **)gt_xrealloc(
+                or_pat->u.orp.items, sizeof(AstPattern *) * (or_pat->u.orp.n + 1));
+            or_pat->u.orp.items[or_pat->u.orp.n++] = a;
+        }
+        return or_pat;
+    }
+}
+
+static void push_arm(AstExpr *e, AstPattern *pat, AstExpr *guard, AstStmt **body, uint32_t nbody,
+                     uint8_t shared) {
+    AstArm *a;
+    e->u.match.arms = (AstArm *)gt_xrealloc(e->u.match.arms, sizeof(AstArm) * (e->u.match.narms + 1));
+    a = &e->u.match.arms[e->u.match.narms++];
+    memset(a, 0, sizeof(*a));
+    a->pat = pat;
+    a->guard = guard;
+    a->body = body;
+    a->nbody = nbody;
+    a->shared_body = shared;
+}
+
+static AstExpr *parse_match_expr(Ps *p) {
+    GtToken *kw = advance(p); /* match */
+    AstExpr *e = new_expr(AX_MATCH, kw->line, kw->col);
+    e->u.match.subj = parse_expr(p, 0);
+    if (!e->u.match.subj) return NULL;
+    if (!expect(p, GT_TK_LBRACE, "{")) return NULL;
+    while (!at(p, GT_TK_RBRACE) && !at(p, GT_TK_EOF)) {
+        AstPattern *pat = parse_pattern(p);
+        AstExpr *guard = NULL;
+        AstStmt *blk;
+        AstStmt **body;
+        uint32_t nbody;
+        if (!pat) return NULL;
+        if (accept(p, GT_TK_IF)) {
+            guard = parse_expr(p, 0);
+            if (!guard) return NULL;
+        }
+        if (!expect(p, GT_TK_FATARROW, "=>")) return NULL;
+        blk = parse_block(p);
+        if (!blk) return NULL;
+        body = blk->u.block.body;
+        nbody = blk->u.block.nbody;
+        free(blk);
+        if (pat->kind == AP_OR) {
+            uint32_t i;
+            for (i = 0; i < pat->u.orp.n; i++) {
+                push_arm(e, pat->u.orp.items[i], guard, body, nbody, i ? 1 : 0);
+            }
+            free(pat->u.orp.items);
+            free(pat);
+        } else {
+            push_arm(e, pat, guard, body, nbody, 0);
+        }
+        accept(p, GT_TK_COMMA);
+    }
+    if (!expect(p, GT_TK_RBRACE, "}")) return NULL;
+    return e;
+}
+
 static AstExpr *parse_postfix(Ps *p) {
     AstExpr *e = parse_primary(p);
     if (!e) return NULL;
@@ -446,9 +641,32 @@ static AstExpr *parse_postfix(Ps *p) {
             perr_unsupported(p, "? 错误传播");
             return NULL;
         }
-        if (t->kind == GT_TK_COLONCOLON) {
-            perr_unsupported(p, "路径 ::");
-            return NULL;
+        if (t->kind == GT_TK_COLONCOLON && e->kind == AX_IDENT) {
+            GtToken *cc = advance(p);
+            AstExpr *ev;
+            if (!at(p, GT_TK_IDENT)) {
+                perr(p, cur(p), "期望枚举变体名，实际是 %s", gt_tok_name((GtTok)cur(p)->kind));
+                return NULL;
+            }
+            ev = new_expr(AX_ENUMVAL, cc->line, cc->col);
+            ev->u.eval.ename = dup_text(e->u.ident.name);
+            ev->u.eval.vname = dup_text(cur(p)->text);
+            free_expr(e);
+            advance(p);
+            if (at(p, GT_TK_LPAREN)) {
+                advance(p);
+                while (!at(p, GT_TK_RPAREN) && !at(p, GT_TK_EOF)) {
+                    AstExpr *a = parse_expr(p, 0);
+                    if (!a) return NULL;
+                    ev->u.eval.args = (AstExpr **)gt_xrealloc(
+                        ev->u.eval.args, sizeof(AstExpr *) * (ev->u.eval.nargs + 1));
+                    ev->u.eval.args[ev->u.eval.nargs++] = a;
+                    if (!accept(p, GT_TK_COMMA)) break;
+                }
+                if (!expect(p, GT_TK_RPAREN, ")")) return NULL;
+            }
+            e = ev;
+            continue;
         }
         if (t->kind == GT_TK_FATARROW) {
             perr_unsupported(p, "=> 表达式");
@@ -537,12 +755,57 @@ static AstStmt *parse_block(Ps *p) {
     return blk;
 }
 
+/* 解析 if/elif/else 链的 else 部分，写入调用方给定的字段 */
+static bool parse_else_chain(Ps *p, AstStmt ***else_body, uint32_t *nelse, uint8_t *has_else) {
+    if (!at(p, GT_TK_ELIF) && !at(p, GT_TK_ELSE)) return true;
+    if (accept(p, GT_TK_ELIF)) {
+        AstStmt *chained;
+        p->i--; /* 回退，交给递归处理 */
+        chained = parse_if_stmt(p);
+        if (!chained) return false;
+        *has_else = 1;
+        push_stmt(else_body, nelse, chained);
+    } else {
+        advance(p); /* else */
+        if (at(p, GT_TK_IF)) {
+            AstStmt *chained = parse_if_stmt(p);
+            if (!chained) return false;
+            *has_else = 1;
+            push_stmt(else_body, nelse, chained);
+        } else {
+            AstStmt *blk = parse_block(p);
+            if (!blk) return false;
+            *else_body = blk->u.block.body;
+            *nelse = blk->u.block.nbody;
+            *has_else = 1;
+            free(blk);
+        }
+    }
+    return true;
+}
+
 static AstStmt *parse_if_stmt(Ps *p) {
     GtToken *kw = advance(p); /* if */
     AstStmt *s = new_stmt(AS_IF, kw->line, kw->col);
     if (at(p, GT_TK_LET)) {
-        perr_unsupported(p, "if let 模式匹配");
-        return NULL;
+        AstStmt *is;
+        advance(p);
+        is = new_stmt(AS_IFLET, kw->line, kw->col);
+        is->u.iflet.pat = parse_pattern(p);
+        if (!is->u.iflet.pat) return NULL;
+        if (!expect(p, GT_TK_ASSIGN, "=")) return NULL;
+        is->u.iflet.subj = parse_expr(p, 0);
+        if (!is->u.iflet.subj) return NULL;
+        {
+            AstStmt *blk = parse_block(p);
+            if (!blk) return NULL;
+            is->u.iflet.body = blk->u.block.body;
+            is->u.iflet.nbody = blk->u.block.nbody;
+            free(blk);
+        }
+        if (!parse_else_chain(p, &is->u.iflet.else_body, &is->u.iflet.nelse, &is->u.iflet.has_else))
+            return NULL;
+        return is;
     }
     s->u.ifs.cond = parse_expr(p, 0);
     if (!s->u.ifs.cond) return NULL;
@@ -553,28 +816,7 @@ static AstStmt *parse_if_stmt(Ps *p) {
         s->u.ifs.nbody = blk->u.block.nbody;
         free(blk);
     }
-    if (at(p, GT_TK_ELIF) || at(p, GT_TK_ELSE)) {
-        AstStmt *chained = NULL;
-        if (accept(p, GT_TK_ELIF)) {
-            p->i--; /* 回退，交给递归处理 */
-            chained = parse_if_stmt(p);
-        } else {
-            advance(p); /* else */
-            if (at(p, GT_TK_IF)) {
-                chained = parse_if_stmt(p);
-            } else {
-                AstStmt *blk = parse_block(p);
-                if (!blk) return NULL;
-                s->u.ifs.else_body = blk->u.block.body;
-                s->u.ifs.nelse = blk->u.block.nbody;
-                free(blk);
-                return s;
-            }
-        }
-        if (!chained) return NULL;
-        s->u.ifs.has_else = 1;
-        push_stmt(&s->u.ifs.else_body, &s->u.ifs.nelse, chained);
-    }
+    if (!parse_else_chain(p, &s->u.ifs.else_body, &s->u.ifs.nelse, &s->u.ifs.has_else)) return NULL;
     return s;
 }
 
@@ -629,8 +871,21 @@ static AstStmt *parse_stmt(Ps *p) {
         AstStmt *s = new_stmt(AS_WHILE, t->line, t->col);
         advance(p);
         if (at(p, GT_TK_LET)) {
-            perr_unsupported(p, "while let 模式匹配");
-            return NULL;
+            AstStmt *ws = new_stmt(AS_WHILELET, t->line, t->col);
+            advance(p);
+            ws->u.whilelet.pat = parse_pattern(p);
+            if (!ws->u.whilelet.pat) return NULL;
+            if (!expect(p, GT_TK_ASSIGN, "=")) return NULL;
+            ws->u.whilelet.subj = parse_expr(p, 0);
+            if (!ws->u.whilelet.subj) return NULL;
+            {
+                AstStmt *blk = parse_block(p);
+                if (!blk) return NULL;
+                ws->u.whilelet.body = blk->u.block.body;
+                ws->u.whilelet.nbody = blk->u.block.nbody;
+                free(blk);
+            }
+            return ws;
         }
         s->u.whiles.cond = parse_expr(p, 0);
         if (!s->u.whiles.cond) return NULL;
@@ -728,8 +983,7 @@ static AstStmt *parse_stmt(Ps *p) {
     case GT_TK_ENUM:
     case GT_TK_TRAIT:
     case GT_TK_IMPL:
-    case GT_TK_MATCH:
-        perr_unsupported(p, "结构体/枚举/trait/impl/match");
+        perr_unsupported(p, "块内声明（struct/enum/trait/impl 仅允许在顶层）");
         return NULL;
     case GT_TK_LBRACE:
         return parse_block(p);
@@ -928,6 +1182,67 @@ static AstStruct *parse_struct(Ps *p) {
     return s;
 }
 
+static AstEnum *parse_enum(Ps *p) {
+    GtToken *kw = advance(p); /* enum */
+    AstEnum *e = (AstEnum *)gt_xcalloc(1, sizeof(AstEnum));
+    e->line = kw->line;
+    if (!at(p, GT_TK_IDENT)) {
+        perr(p, cur(p), "期望枚举名");
+        free(e);
+        return NULL;
+    }
+    e->name = dup_text(cur(p)->text);
+    advance(p);
+    if (at(p, GT_TK_LBRACKET)) {
+        perr_unsupported(p, "泛型枚举");
+        return e;
+    }
+    if (!expect(p, GT_TK_LBRACE, "{")) return e;
+    while (!at(p, GT_TK_RBRACE) && !at(p, GT_TK_EOF)) {
+        AstVariant v;
+        uint32_t k;
+        memset(&v, 0, sizeof(v));
+        if (!at(p, GT_TK_IDENT)) {
+            perr(p, cur(p), "期望变体名，实际是 %s", gt_tok_name((GtTok)cur(p)->kind));
+            return e;
+        }
+        v.name = dup_text(cur(p)->text);
+        v.line = cur(p)->line;
+        advance(p);
+        if (accept(p, GT_TK_LPAREN)) {
+            while (!at(p, GT_TK_RPAREN) && !at(p, GT_TK_EOF)) {
+                uint8_t ty;
+                char *tyname = NULL;
+                ty = parse_type(p, &tyname);
+                if (p->failed) return e;
+                v.ptys = (uint8_t *)gt_xrealloc(v.ptys, v.nparams + 1);
+                v.ptynames = (char **)gt_xrealloc(v.ptynames, sizeof(char *) * (v.nparams + 1));
+                v.ptys[v.nparams] = ty;
+                v.ptynames[v.nparams] = tyname;
+                v.nparams++;
+                if (!accept(p, GT_TK_COMMA)) break;
+            }
+            if (!expect(p, GT_TK_RPAREN, ")")) return e;
+        }
+        for (k = 0; k < e->nvariants; k++) {
+            if (strcmp(e->variants[k].name, v.name) == 0) {
+                perr(p, cur(p), "枚举 `%s` 变体 `%s` 重复定义", e->name, v.name);
+                return e;
+            }
+        }
+        e->variants = (AstVariant *)gt_xrealloc(e->variants, sizeof(AstVariant) * (e->nvariants + 1));
+        e->variants[e->nvariants++] = v;
+        if (accept(p, GT_TK_COMMA)) continue;
+        if (at(p, GT_TK_RBRACE)) break;
+        if (cur(p)->starts_line) continue;
+        perr(p, cur(p), "枚举变体之间需要逗号或换行");
+        return e;
+    }
+    if (!expect(p, GT_TK_RBRACE, "}")) return e;
+    if (e->nvariants == 0) perr(p, kw, "枚举 `%s` 至少要有一个变体", e->name);
+    return e;
+}
+
 static AstConst *parse_global_const(Ps *p) {
     GtToken *kw = advance(p); /* const */
     AstConst *c = (AstConst *)gt_xcalloc(1, sizeof(AstConst));
@@ -1010,6 +1325,12 @@ AstProgram *gt_parse_program(const char *name, const GtTokens *toks, int *errors
             push_struct(prog, st);
             continue;
         }
+        if (at(&p, GT_TK_ENUM)) {
+            AstEnum *en = parse_enum(&p);
+            if (!en) break;
+            push_enum(prog, en);
+            continue;
+        }
         if (at(&p, GT_TK_CONST)) {
             AstConst *c = parse_global_const(&p);
             if (!c) break;
@@ -1020,12 +1341,11 @@ AstProgram *gt_parse_program(const char *name, const GtTokens *toks, int *errors
             perr_unsupported(&p, "extern 块");
             break;
         }
-        if (at(&p, GT_TK_ENUM) || at(&p, GT_TK_TRAIT) || at(&p, GT_TK_IMPL) || at(&p, GT_TK_MOD) ||
-            at(&p, GT_TK_MATCH)) {
+        if (at(&p, GT_TK_TRAIT) || at(&p, GT_TK_IMPL) || at(&p, GT_TK_MOD) || at(&p, GT_TK_MATCH)) {
             perr_unsupported(&p, "该顶层声明");
             break;
         }
-        perr(&p, cur(&p), "顶层只支持 fn/const/struct/import，实际是 %s", gt_tok_name((GtTok)cur(&p)->kind));
+        perr(&p, cur(&p), "顶层只支持 fn/const/struct/enum/import，实际是 %s", gt_tok_name((GtTok)cur(&p)->kind));
         break;
     }
     if (errors) *errors = p.errors;
@@ -1083,6 +1403,17 @@ static void free_body(AstStmt **body, uint32_t n) {
         case AS_BLOCK:
             free_body(s->u.block.body, s->u.block.nbody);
             break;
+        case AS_IFLET:
+            free_pat(s->u.iflet.pat);
+            free_expr(s->u.iflet.subj);
+            free_body(s->u.iflet.body, s->u.iflet.nbody);
+            free_body(s->u.iflet.else_body, s->u.iflet.nelse);
+            break;
+        case AS_WHILELET:
+            free_pat(s->u.whilelet.pat);
+            free_expr(s->u.whilelet.subj);
+            free_body(s->u.whilelet.body, s->u.whilelet.nbody);
+            break;
         case AS_EXPR:
             free_expr(s->u.expr);
             break;
@@ -1092,6 +1423,36 @@ static void free_body(AstStmt **body, uint32_t n) {
         free(s);
     }
     free(body);
+}
+
+static void free_pat(AstPattern *p) {
+    uint32_t i;
+    if (!p) return;
+    switch ((AstPatKind)p->kind) {
+    case AP_LIT:
+        free_expr(p->u.lit);
+        break;
+    case AP_RANGE:
+        free_expr(p->u.range.lo);
+        free_expr(p->u.range.hi);
+        break;
+    case AP_OR:
+        for (i = 0; i < p->u.orp.n; i++) free_pat(p->u.orp.items[i]);
+        free(p->u.orp.items);
+        break;
+    case AP_BIND:
+        free(p->u.bind.name);
+        break;
+    case AP_VARIANT:
+        free(p->u.variant.ename);
+        free(p->u.variant.vname);
+        for (i = 0; i < p->u.variant.nargs; i++) free_pat(p->u.variant.args[i]);
+        free(p->u.variant.args);
+        break;
+    default:
+        break;
+    }
+    free(p);
 }
 
 static void free_expr(AstExpr *e) {
@@ -1145,6 +1506,28 @@ static void free_expr(AstExpr *e) {
             free(e->u.slit.vals);
         }
         break;
+    case AX_ENUMVAL:
+        {
+            uint32_t i;
+            free(e->u.eval.ename);
+            free(e->u.eval.vname);
+            for (i = 0; i < e->u.eval.nargs; i++) free_expr(e->u.eval.args[i]);
+            free(e->u.eval.args);
+        }
+        break;
+    case AX_MATCH:
+        {
+            uint32_t i;
+            free_expr(e->u.match.subj);
+            for (i = 0; i < e->u.match.narms; i++) {
+                AstArm *a = &e->u.match.arms[i];
+                free_pat(a->pat);
+                free_expr(a->guard);
+                if (!a->shared_body) free_body(a->body, a->nbody);
+            }
+            free(e->u.match.arms);
+        }
+        break;
     default:
         break;
     }
@@ -1188,5 +1571,19 @@ void gt_ast_program_free(AstProgram *prog) {
         free(st);
     }
     free(prog->structs);
+    for (i = 0; i < prog->nenums; i++) {
+        AstEnum *en = prog->enums[i];
+        uint32_t k, j;
+        free(en->name);
+        for (k = 0; k < en->nvariants; k++) {
+            free(en->variants[k].name);
+            free(en->variants[k].ptys);
+            for (j = 0; j < en->variants[k].nparams; j++) free(en->variants[k].ptynames[j]);
+            free(en->variants[k].ptynames);
+        }
+        free(en->variants);
+        free(en);
+    }
+    free(prog->enums);
     free(prog);
 }

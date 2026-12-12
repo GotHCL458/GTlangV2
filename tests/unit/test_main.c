@@ -959,6 +959,19 @@ static void test_front_check(void) {
           0);
     CHECK(gt_front_check_source("structarith.gt",
                                 "struct P { x: int }\nfn main() -> i64 { p := P { x: 1 }\n return p + 1 }\n") > 0);
+    CHECK(gt_front_check_source("enum.gt",
+                                "enum E { A, B(i64) }\n"
+                                "fn main() -> i64 { e := E::B(2)\n"
+                                " match e { E::A => { put(0) }\n E::B(v) => { put(v) } }\n"
+                                " if let E::B(v) = e { put(v) }\n return 0 }\n") == 0);
+    CHECK(gt_front_check_source("enumexh.gt",
+                                "enum E { A, B }\nfn main() -> i64 { e := E::A\n"
+                                " match e { E::A => { put(1) } }\n return 0 }\n") > 0);
+    CHECK(gt_front_check_source("enumparam.gt",
+                                "enum E { A, B }\nfn f(e: E) -> i64 { return 0 }\nfn main() -> i64 { return 0 }\n") >
+          0);
+    CHECK(gt_front_check_source("enumvariant.gt",
+                                "enum E { A, B }\nfn main() -> i64 { e := E::C\n return 0 }\n") > 0);
 }
 
 static void test_front_build(void) {

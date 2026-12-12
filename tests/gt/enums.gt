@@ -1,0 +1,54 @@
+// 枚举、match、if let / while let。
+enum 形状 {
+    Circle(i64)
+    Rect(i64, i64)
+    Unit
+}
+
+enum 颜色 { Red, Green, Blue }
+
+fn main() -> i64 {
+    c := 颜色::Green
+    put(c)
+    put(c == 颜色::Green)
+    put(c != 颜色::Red)
+
+    s := 形状::Rect(3, 4)
+    put(s)
+
+    match s {
+        形状::Circle(r) => { put("circle") }
+        形状::Rect(w, h) => { put(w + h) }
+        _ => { put("other") }
+    }
+
+    n := 5
+    match n {
+        1 | 2 => { put("small") }
+        3..6 => { put("mid") }
+        _ => { put("big") }
+    }
+
+    if let 形状::Circle(r) = s {
+        put(r)
+    } else {
+        put("not circle")
+    }
+
+    v := 形状::Circle(1)
+    while let 形状::Circle(k) = v {
+        put(k)
+        if k >= 3 {
+            v = 形状::Unit
+        } else {
+            v = 形状::Circle(k + 1)
+        }
+    }
+
+    label := match n {
+        5 => { "five" }
+        _ => { "other" }
+    }
+    put(label)
+    return 0
+}

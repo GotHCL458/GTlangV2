@@ -134,9 +134,11 @@ typedef enum AstType {
     ATY_OTHER
 } AstType;
 
-/* 结构体类型编码：解析期未知类型名以 tyname 保存，降级期解析为 ATY_STRUCT_BASE + 表序号 */
+/* 聚合类型编码：解析期以类型名保存，降级期解析为表序号编码 */
 #define ATY_STRUCT_BASE 64
-#define ATY_IS_STRUCT(t) ((uint8_t)(t) >= ATY_STRUCT_BASE)
+#define ATY_ENUM_BASE 128
+#define ATY_IS_STRUCT(t) ((uint8_t)(t) >= ATY_STRUCT_BASE && (uint8_t)(t) < ATY_ENUM_BASE)
+#define ATY_IS_ENUM(t) ((uint8_t)(t) >= ATY_ENUM_BASE)
 
 /* ---------------- 表达式 ---------------- */
 
@@ -151,6 +153,8 @@ typedef enum AstExprKind {
     AX_STR,
     AX_FIELD,
     AX_STRUCTLIT,
+    AX_ENUMVAL,
+    AX_MATCH,
     AX_ERROR
 } AstExprKind;
 
@@ -185,6 +189,51 @@ typedef struct AstBranch {
     struct AstStmt **body;
     uint32_t nbody;
 } AstBranch;
+
+/* ---------------- 模式（match / if let / while let） ---------------- */
+
+typedef enum AstPatKind {
+    AP_WILD = 0,
+    AP_LIT,
+    AP_RANGE,
+    AP_OR,
+    AP_BIND,
+    AP_VARIANT,
+    AP_ERROR
+} AstPatKind;
+
+typedef struct AstPattern {
+    uint8_t kind;
+    uint16_t line;
+    uint16_t col;
+    union {
+        struct AstExpr *lit;
+        struct {
+            struct AstExpr *lo, *hi;
+        } range;
+        struct {
+            struct AstPattern **items;
+            uint32_t n;
+        } orp;
+        struct {
+            char *name;
+        } bind;
+        struct {
+            char *ename;
+            char *vname;
+            struct AstPattern **args;
+            uint32_t nargs;
+        } variant;
+    } u;
+} AstPattern;
+
+typedef struct AstArm {
+    AstPattern *pat;
+    struct AstExpr *guard;
+    struct AstStmt **body;
+    uint32_t nbody;
+    uint8_t shared_body; /* OR 拆分产生的分支共享同一份分支体 */
+} AstArm;
 
 typedef struct AstExpr {
     uint8_t kind;
@@ -226,6 +275,17 @@ typedef struct AstExpr {
             struct AstExpr **vals;
             uint32_t nfields;
         } slit;
+        struct {
+            char *ename;
+            char *vname;
+            struct AstExpr **args;
+            uint32_t nargs;
+        } eval;
+        struct {
+            struct AstExpr *subj;
+            AstArm *arms;
+            uint32_t narms;
+        } match;
     } u;
 } AstExpr;
 
@@ -243,7 +303,9 @@ typedef enum AstStmtKind {
     AS_CONTINUE,
     AS_RETURN,
     AS_BLOCK,
-    AS_EXPR
+    AS_EXPR,
+    AS_IFLET,
+    AS_WHILELET
 } AstStmtKind;
 
 typedef struct AstStmt {
@@ -299,6 +361,21 @@ typedef struct AstStmt {
             struct AstStmt **body;
             uint32_t nbody;
         } block;
+        struct {
+            AstPattern *pat;
+            struct AstExpr *subj;
+            struct AstStmt **body;
+            uint32_t nbody;
+            struct AstStmt **else_body;
+            uint32_t nelse;
+            uint8_t has_else;
+        } iflet;
+        struct {
+            AstPattern *pat;
+            struct AstExpr *subj;
+            struct AstStmt **body;
+            uint32_t nbody;
+        } whilelet;
         struct AstExpr *expr;
     } u;
 } AstStmt;
@@ -348,6 +425,21 @@ typedef struct AstStruct {
     uint16_t line;
 } AstStruct;
 
+typedef struct AstVariant {
+    char *name;
+    uint8_t *ptys;
+    char **ptynames;
+    uint32_t nparams;
+    uint16_t line;
+} AstVariant;
+
+typedef struct AstEnum {
+    char *name;
+    AstVariant *variants;
+    uint32_t nvariants;
+    uint16_t line;
+} AstEnum;
+
 typedef struct AstProgram {
     AstFunc **funcs;
     uint32_t nfuncs;
@@ -355,6 +447,8 @@ typedef struct AstProgram {
     uint32_t nconsts;
     AstStruct **structs;
     uint32_t nstructs;
+    AstEnum **enums;
+    uint32_t nenums;
 } AstProgram;
 
 AstProgram *gt_parse_program(const char *name, const GtTokens *toks, int *errors);

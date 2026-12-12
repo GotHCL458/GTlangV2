@@ -73,6 +73,14 @@ jobs:
           ./build/gtc build tests/gt/structs.gt --target=i686-linux -o /tmp/structs32
           out="$(/tmp/structs32)"
           test "$out" = "$(printf '7\n12\n3\n100\n用户 { id: 1, name: gt, active: true }\n点 { x: -1, y: 0 }')"
+      - name: 枚举与 match（Linux 原生输出断言）
+        run: |
+          ./build/gtc build tests/gt/enums.gt --target=x86_64-linux -o /tmp/enums64
+          out="$(/tmp/enums64)"
+          test "$out" = "$(printf '颜色::Green\ntrue\ntrue\n形状::Rect(3, 4)\n7\nmid\nnot circle\n1\n2\n3\nfive')"
+          ./build/gtc build tests/gt/enums.gt --target=i686-linux -o /tmp/enums32
+          out="$(/tmp/enums32)"
+          test "$out" = "$(printf '颜色::Green\ntrue\ntrue\n形状::Rect(3, 4)\n7\nmid\nnot circle\n1\n2\n3\nfive')"
       - name: C 互操作（内嵌 TCC 目标文件 + LIR，原生运行）
         run: |
           printf 'int gt_add(int a,int b){return a+b;}\n' > /tmp/gtadd.c
@@ -170,6 +178,15 @@ jobs:
           ./build/gtc.exe build tests/gt/structs.gt --target=i686-win32 -o structs32.exe
           out="$(./structs32.exe)"
           test "$out" = "$(printf '7\n12\n3\n100\n用户 { id: 1, name: gt, active: true }\n点 { x: -1, y: 0 }')"
+      - name: 枚举与 match（PE32+/PE32 原生输出断言）
+        shell: bash
+        run: |
+          ./build/gtc.exe build tests/gt/enums.gt --target=x86_64-win64 -o enums64.exe
+          out="$(./enums64.exe)"
+          test "$out" = "$(printf '颜色::Green\ntrue\ntrue\n形状::Rect(3, 4)\n7\nmid\nnot circle\n1\n2\n3\nfive')"
+          ./build/gtc.exe build tests/gt/enums.gt --target=i686-win32 -o enums32.exe
+          out="$(./enums32.exe)"
+          test "$out" = "$(printf '颜色::Green\ntrue\ntrue\n形状::Rect(3, 4)\n7\nmid\nnot circle\n1\n2\n3\nfive')"
       - name: C 互操作（内嵌 TCC/COFF + LIR，原生运行）
         shell: bash
         run: |

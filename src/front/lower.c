@@ -42,6 +42,19 @@ typedef struct StructDef {
     uint8_t *ftypes;
 } StructDef;
 
+typedef struct VariantDef {
+    char *name;
+    uint32_t nparams;
+    uint8_t *ptypes;
+} VariantDef;
+
+typedef struct EnumDef {
+    char *name;
+    uint32_t nvariants;
+    VariantDef *variants;
+    uint32_t max_payload;
+} EnumDef;
+
 /* 前向标签修正：循环的 step/end 块要在循环体之后创建（保证代码布局与
  * fallthrough 一致），因此 break/continue/条件跳转先记录待补丁。 */
 typedef struct PLabel {
@@ -72,6 +85,8 @@ typedef struct Lo {
     uint32_t nconst;
     StructDef *structs;
     uint32_t nstructs;
+    EnumDef *enums;
+    uint32_t nenums;
     uint8_t ret_ty;
     uint8_t has_ret_ann;
     int in_func;
@@ -82,6 +97,11 @@ static const char *ty_name(Lo *lo, uint8_t t) {
         uint32_t id = (uint32_t)(t - ATY_STRUCT_BASE);
         if (lo && id < lo->nstructs) return lo->structs[id].name;
         return "<结构体>";
+    }
+    if (ATY_IS_ENUM(t)) {
+        uint32_t id = (uint32_t)(t - ATY_ENUM_BASE);
+        if (lo && id < lo->nenums) return lo->enums[id].name;
+        return "<枚举>";
     }
     switch ((AstType)t) {
     case ATY_I64: return "i64";
@@ -181,16 +201,50 @@ static int field_index(const StructDef *sd, const char *name) {
     return -1;
 }
 
-/* 把 AST 里的类型名解析为类型编码（结构体 → ATY_STRUCT_BASE + 表序号） */
+static int find_enum_idx(Lo *lo, const char *name) {
+    uint32_t i;
+    for (i = 0; i < lo->nenums; i++) {
+        if (strcmp(lo->enums[i].name, name) == 0) return (int)i;
+    }
+    return -1;
+}
+
+static EnumDef *enum_def_of_ty(Lo *lo, uint8_t ty) {
+    uint32_t id;
+    if (!ATY_IS_ENUM(ty)) return NULL;
+    id = (uint32_t)(ty - ATY_ENUM_BASE);
+    if (!lo || id >= lo->nenums) return NULL;
+    return &lo->enums[id];
+}
+
+static int enum_variant_index(const EnumDef *ed, const char *name) {
+    uint32_t i;
+    if (!ed) return -1;
+    for (i = 0; i < ed->nvariants; i++) {
+        if (strcmp(ed->variants[i].name, name) == 0) return (int)i;
+    }
+    return -1;
+}
+
+/* 类型占用的连续 vreg 槽数：标量 1、结构体字段数、枚举 1+最大载荷数 */
+static uint32_t ty_slots(Lo *lo, uint8_t ty) {
+    StructDef *sd = struct_def_of_ty(lo, ty);
+    EnumDef *ed = enum_def_of_ty(lo, ty);
+    if (sd) return sd->nfields ? sd->nfields : 1;
+    if (ed) return 1 + ed->max_payload;
+    return 1;
+}
+
+/* 把 AST 里的类型名解析为类型编码（结构体/枚举 → 表序号编码） */
 static uint8_t resolve_type(Lo *lo, uint8_t ty, const char *name, uint16_t line, uint16_t col) {
     int idx;
     if (!name) return ty;
     idx = find_struct_idx(lo, name);
-    if (idx < 0) {
-        lerr(lo, line, col, "E004", "未定义的结构体类型 `%s`", name);
-        return ATY_UNKNOWN;
-    }
-    return (uint8_t)(ATY_STRUCT_BASE + idx);
+    if (idx >= 0) return (uint8_t)(ATY_STRUCT_BASE + idx);
+    idx = find_enum_idx(lo, name);
+    if (idx >= 0) return (uint8_t)(ATY_ENUM_BASE + idx);
+    lerr(lo, line, col, "E004", "未定义的类型 `%s`", name);
+    return ATY_UNKNOWN;
 }
 
 /* ---------------- LIR 发射 ---------------- */
@@ -679,6 +733,218 @@ static void print_struct(Lo *lo, int32_t base, uint8_t ty) {
     call_void1(lo, "__gt_puts", lower_str_lit(lo, " }"));
 }
 
+/* -------------------- 枚举 --------------------
+ * 枚举值占 1 + max_payload 个连续 vreg：base 为 tag，载荷在 base+1+i。
+ * 载荷暂限标量（i64/bool/str），与文档的 8 字节槽表示一致。 */
+
+static void emit_default_value(Lo *lo, int32_t base, uint8_t ty) {
+    StructDef *sd = struct_def_of_ty(lo, ty);
+    uint32_t i;
+    if (sd) {
+        for (i = 0; i < sd->nfields; i++) emit_field_default(lo, base + (int32_t)i, sd->ftypes[i]);
+        return;
+    }
+    for (i = 0; i < ty_slots(lo, ty); i++) emit_move_imm(lo, base + (int32_t)i, 0);
+}
+
+static int32_t lower_enum_val(Lo *lo, AstExpr *e, uint8_t *ty) {
+    int ei = find_enum_idx(lo, e->u.eval.ename);
+    EnumDef *ed;
+    int vi;
+    VariantDef *vd;
+    int32_t base;
+    uint32_t i, slots;
+    if (ei < 0) {
+        lerr(lo, e->line, e->col, "E102", "未定义的枚举 `%s`", e->u.eval.ename);
+        *ty = ATY_UNKNOWN;
+        base = new_vreg(lo);
+        emit_move_imm(lo, base, 0);
+        return base;
+    }
+    ed = &lo->enums[ei];
+    vi = enum_variant_index(ed, e->u.eval.vname);
+    if (vi < 0) {
+        lerr(lo, e->line, e->col, "E102", "枚举 `%s` 没有变体 `%s`", ed->name, e->u.eval.vname);
+        *ty = ATY_UNKNOWN;
+        base = new_vreg(lo);
+        emit_move_imm(lo, base, 0);
+        return base;
+    }
+    vd = &ed->variants[vi];
+    if (e->u.eval.nargs != vd->nparams) {
+        lerr(lo, e->line, e->col, "E601", "变体 `%s::%s` 需要 %u 个载荷，实际 %u 个", ed->name, vd->name,
+             (unsigned)vd->nparams, (unsigned)e->u.eval.nargs);
+    }
+    slots = 1 + ed->max_payload;
+    base = alloc_fields(lo, slots);
+    emit_move_imm(lo, base, vi);
+    for (i = 1; i < slots; i++) emit_move_imm(lo, base + (int32_t)i, 0);
+    for (i = 0; i < e->u.eval.nargs && i < vd->nparams; i++) {
+        uint8_t at = ATY_UNKNOWN;
+        int32_t v = lower_expr(lo, e->u.eval.args[i], &at);
+        if (at != ATY_UNKNOWN && at != vd->ptypes[i]) {
+            lerr(lo, e->u.eval.args[i]->line, e->u.eval.args[i]->col, "E602", "载荷 %u 期望 %s，实际是 %s",
+                 (unsigned)(i + 1), ty_name(lo, vd->ptypes[i]), ty_name(lo, at));
+            continue;
+        }
+        emit_move(lo, base + 1 + (int32_t)i, v);
+    }
+    *ty = (uint8_t)(ATY_ENUM_BASE + ei);
+    return base;
+}
+
+static void print_enum(Lo *lo, int32_t base, uint8_t ty) {
+    EnumDef *ed = enum_def_of_ty(lo, ty);
+    PList end_pl;
+    uint32_t i, j;
+    char buf[256];
+    if (!ed) return;
+    memset(&end_pl, 0, sizeof(end_pl));
+    for (i = 0; i < ed->nvariants; i++) {
+        VariantDef *vd = &ed->variants[i];
+        PList fail_pl;
+        uint32_t then_b;
+        int32_t tag_v, cond;
+        memset(&fail_pl, 0, sizeof(fail_pl));
+        tag_v = new_vreg(lo);
+        emit_move_imm(lo, tag_v, (int64_t)i);
+        cond = lower_compare(lo, AB_EQ, base, tag_v);
+        then_b = mkblock(lo);
+        emit_jcc_pending(lo, GT_CC_E, cond, &fail_pl);
+        gb(lo, then_b);
+        snprintf(buf, sizeof(buf), "%s::%s", ed->name, vd->name);
+        call_void1(lo, "__gt_puts", lower_str_lit(lo, buf));
+        if (vd->nparams) {
+            call_void1(lo, "__gt_puts", lower_str_lit(lo, "("));
+            for (j = 0; j < vd->nparams; j++) {
+                if (j) call_void1(lo, "__gt_puts", lower_str_lit(lo, ", "));
+                if (vd->ptypes[j] == ATY_STR) call_void1(lo, "__gt_puts", base + 1 + (int32_t)j);
+                else if (vd->ptypes[j] == ATY_BOOL) print_bool(lo, base + 1 + (int32_t)j);
+                else call_void1(lo, "__gt_puti", base + 1 + (int32_t)j);
+            }
+            call_void1(lo, "__gt_puts", lower_str_lit(lo, ")"));
+        }
+        if (!lo->cur_term) emit_jmp_pending(lo, &end_pl);
+        {
+            uint32_t fail_b = mkblock(lo);
+            plist_patch(lo, &fail_pl, fail_b);
+            gb(lo, fail_b);
+        }
+    }
+    /* 非法 tag（理论上不可达） */
+    call_void1(lo, "__gt_puts", lower_str_lit(lo, "<invalid enum>"));
+    emit_jmp_pending(lo, &end_pl);
+    {
+        uint32_t end_b = mkblock(lo);
+        plist_patch(lo, &end_pl, end_b);
+        gb(lo, end_b);
+    }
+}
+
+/* 模式测试：把“是否匹配”物化为 0/1 vreg，绑定在当前位置声明 */
+static int32_t lower_pat_cond(Lo *lo, AstPattern *pat, int32_t base, uint8_t ty) {
+    switch ((AstPatKind)pat->kind) {
+    case AP_WILD:
+        {
+            int32_t r = new_vreg(lo);
+            emit_move_imm(lo, r, 1);
+            return r;
+        }
+    case AP_BIND: {
+        Var *existing = lookup_var(lo, pat->u.bind.name);
+        if (!existing) {
+            declare_var(lo, pat->u.bind.name, base, ty, 0);
+            {
+                int32_t r = new_vreg(lo);
+                emit_move_imm(lo, r, 1);
+                return r;
+            }
+        }
+        return lower_compare(lo, AB_EQ, base, existing->vreg);
+    }
+    case AP_LIT: {
+        uint8_t lt = ATY_UNKNOWN;
+        int32_t lv;
+        if (pat->u.lit->kind == AX_STR) {
+            lerr(lo, pat->line, pat->col, "E203", "字符串模式暂不支持（字符串运行时阶段补齐）");
+            {
+                int32_t r = new_vreg(lo);
+                emit_move_imm(lo, r, 1);
+                return r;
+            }
+        }
+        lv = lower_expr(lo, pat->u.lit, &lt);
+        if (lt != ATY_UNKNOWN && ty != ATY_UNKNOWN && lt != ty) {
+            lerr(lo, pat->line, pat->col, "E202", "模式类型 %s 与主体类型 %s 不一致", ty_name(lo, lt),
+                 ty_name(lo, ty));
+        }
+        return lower_compare(lo, AB_EQ, base, lv);
+    }
+    case AP_RANGE: {
+        uint8_t lt = ATY_UNKNOWN, ht = ATY_UNKNOWN;
+        int32_t lv = lower_expr(lo, pat->u.range.lo, &lt);
+        int32_t hv = lower_expr(lo, pat->u.range.hi, &ht);
+        int32_t ge_lo, lt_hi, r;
+        if (lt != ATY_I64 || ht != ATY_I64) {
+            lerr(lo, pat->line, pat->col, "E201", "范围模式要求整数边界");
+        }
+        ge_lo = lower_compare(lo, AB_GE, base, lv);
+        lt_hi = lower_compare(lo, AB_LT, base, hv);
+        r = new_vreg(lo);
+        emit_bin(lo, GT_OP_AND, r, ge_lo, lt_hi);
+        return r;
+    }
+    case AP_VARIANT: {
+        EnumDef *ed = enum_def_of_ty(lo, ty);
+        int vi;
+        VariantDef *vd;
+        uint32_t j;
+        int32_t acc;
+        if (!ed) {
+            lerr(lo, pat->line, pat->col, "E203", "枚举模式要求枚举主体，实际是 %s", ty_name(lo, ty));
+            acc = new_vreg(lo);
+            emit_move_imm(lo, acc, 1);
+            return acc;
+        }
+        if (strcmp(ed->name, pat->u.variant.ename) != 0) {
+            lerr(lo, pat->line, pat->col, "E202", "枚举模式 %s 与主体类型 %s 不一致", pat->u.variant.ename,
+                 ed->name);
+        }
+        vi = enum_variant_index(ed, pat->u.variant.vname);
+        if (vi < 0) {
+            lerr(lo, pat->line, pat->col, "E102", "枚举 `%s` 没有变体 `%s`", ed->name, pat->u.variant.vname);
+            acc = new_vreg(lo);
+            emit_move_imm(lo, acc, 1);
+            return acc;
+        }
+        vd = &ed->variants[vi];
+        if (pat->u.variant.nargs != vd->nparams) {
+            lerr(lo, pat->line, pat->col, "E601", "变体 `%s::%s` 需要 %u 个载荷模式，实际 %u 个", ed->name,
+                 vd->name, (unsigned)vd->nparams, (unsigned)pat->u.variant.nargs);
+        }
+        {
+            int32_t tag_v = new_vreg(lo);
+            emit_move_imm(lo, tag_v, vi);
+            acc = lower_compare(lo, AB_EQ, base, tag_v);
+        }
+        for (j = 0; j < pat->u.variant.nargs && j < vd->nparams; j++) {
+            int32_t sub = lower_pat_cond(lo, pat->u.variant.args[j], base + 1 + (int32_t)j, vd->ptypes[j]);
+            int32_t t = new_vreg(lo);
+            emit_bin(lo, GT_OP_AND, t, acc, sub);
+            acc = t;
+        }
+        return acc;
+    }
+    default:
+        lerr(lo, pat->line, pat->col, "E002", "不支持的 match 模式");
+        {
+            int32_t r = new_vreg(lo);
+            emit_move_imm(lo, r, 1);
+            return r;
+        }
+    }
+}
+
 /* put(x) / print(x)：按类型分派到运行时 */
 static int32_t lower_print(Lo *lo, AstExpr *e, int newline, uint8_t *ty) {
     uint32_t i;
@@ -695,6 +961,8 @@ static int32_t lower_print(Lo *lo, AstExpr *e, int newline, uint8_t *ty) {
         } else if (at == ATY_UNKNOWN) {
         } else if (ATY_IS_STRUCT(at)) {
             print_struct(lo, v, at);
+        } else if (ATY_IS_ENUM(at)) {
+            print_enum(lo, v, at);
         } else {
             lerr(lo, e->u.call.args[i]->line, e->u.call.args[i]->col, "E405", "put/print 暂不支持该类型（%s）",
                  ty_name(lo, at));
@@ -791,8 +1059,9 @@ static int32_t lower_if_expr(Lo *lo, AstExpr *e, uint8_t *ty) {
         {
             uint8_t bt = ATY_UNKNOWN;
             int32_t v = lower_block_value(lo, br->body, br->nbody, &bt);
-            if (ATY_IS_STRUCT(bt)) {
-                lerr(lo, br->cond->line, br->cond->col, "E203", "if 表达式暂不支持结构体结果");
+            if (ATY_IS_STRUCT(bt) || ATY_IS_ENUM(bt)) {
+                lerr(lo, br->cond->line, br->cond->col, "E203", "if 表达式暂不支持聚合结果（%s）",
+                     ty_name(lo, bt));
                 bt = ATY_UNKNOWN;
                 emit_move_imm(lo, dst, 0);
             } else if (v >= 0) {
@@ -818,8 +1087,8 @@ static int32_t lower_if_expr(Lo *lo, AstExpr *e, uint8_t *ty) {
         push_scope(lo);
         v = lower_block_value(lo, e->u.ifx.else_body, e->u.ifx.nelse, &bt);
         pop_scope(lo);
-        if (ATY_IS_STRUCT(bt)) {
-            lerr(lo, e->line, e->col, "E203", "if 表达式暂不支持结构体结果");
+        if (ATY_IS_STRUCT(bt) || ATY_IS_ENUM(bt)) {
+            lerr(lo, e->line, e->col, "E203", "if 表达式暂不支持聚合结果（%s）", ty_name(lo, bt));
             bt = ATY_UNKNOWN;
             emit_move_imm(lo, dst, 0);
         } else if (v >= 0) {
@@ -844,6 +1113,177 @@ static int32_t lower_if_expr(Lo *lo, AstExpr *e, uint8_t *ty) {
     return dst;
 }
 
+/* ---------------- match / if let / while let ---------------- */
+
+static void check_match_exhaustive(Lo *lo, AstExpr *e, uint8_t st) {
+    EnumDef *ed = enum_def_of_ty(lo, st);
+    uint8_t *seen = NULL;
+    int has_wild = 0, seen_true = 0, seen_false = 0;
+    uint32_t i;
+    if (ed && ed->nvariants) seen = (uint8_t *)gt_xcalloc(ed->nvariants, 1);
+    for (i = 0; i < e->u.match.narms; i++) {
+        AstArm *a = &e->u.match.arms[i];
+        AstPattern *pat = a->pat;
+        if (a->guard) continue; /* 带守卫的分支不计入穷尽性 */
+        if (pat->kind == AP_WILD || pat->kind == AP_BIND) has_wild = 1;
+        else if (pat->kind == AP_VARIANT && ed) {
+            int vi = enum_variant_index(ed, pat->u.variant.vname);
+            if (vi >= 0) seen[vi] = 1;
+        } else if (pat->kind == AP_LIT) {
+            if (pat->u.lit->kind == AX_BOOL) {
+                if (pat->u.lit->u.ival) seen_true = 1;
+                else seen_false = 1;
+            }
+        }
+    }
+    if (st == ATY_BOOL) {
+        if (!has_wild && !(seen_true && seen_false)) {
+            lerr(lo, e->line, e->col, "E208", "match 分支未穷尽：bool 需要同时覆盖 true/false 或使用 `_`");
+        }
+    } else if (ed) {
+        if (!has_wild) {
+            for (i = 0; i < ed->nvariants; i++) {
+                if (!seen[i]) {
+                    lerr(lo, e->line, e->col, "E208", "match 分支未穷尽：缺少变体 `%s::%s`，或用 `_` 兜底",
+                         ed->name, ed->variants[i].name);
+                    break;
+                }
+            }
+        }
+    } else if (st == ATY_I64 || st == ATY_STR) {
+        if (!has_wild) {
+            lerr(lo, e->line, e->col, "E208", "match 分支未穷尽：%s 主体需要 `_` 兜底", ty_name(lo, st));
+        }
+    }
+    free(seen);
+}
+
+static int32_t lower_match(Lo *lo, AstExpr *e, uint8_t *ty) {
+    uint8_t st = ATY_UNKNOWN;
+    int32_t sv = lower_expr(lo, e->u.match.subj, &st);
+    int32_t dst = new_vreg(lo);
+    PList end_pl;
+    uint8_t val_ty = ATY_UNKNOWN;
+    int have_ty = 0;
+    uint32_t i;
+    memset(&end_pl, 0, sizeof(end_pl));
+    emit_move_imm(lo, dst, 0);
+    check_match_exhaustive(lo, e, st);
+    for (i = 0; i < e->u.match.narms; i++) {
+        AstArm *a = &e->u.match.arms[i];
+        PList fail_pl;
+        uint32_t then_b, fail_b;
+        memset(&fail_pl, 0, sizeof(fail_pl));
+        push_scope(lo);
+        {
+            int32_t c = lower_pat_cond(lo, a->pat, sv, st);
+            if (a->guard) {
+                uint8_t gt = ATY_UNKNOWN;
+                int32_t g = lower_expr(lo, a->guard, &gt);
+                int32_t t;
+                if (gt != ATY_BOOL && gt != ATY_UNKNOWN) {
+                    lerr(lo, a->guard->line, a->guard->col, "E201", "match 守卫必须是 bool，实际是 %s",
+                         ty_name(lo, gt));
+                }
+                t = new_vreg(lo);
+                emit_bin(lo, GT_OP_AND, t, c, g);
+                c = t;
+            }
+            then_b = mkblock(lo);
+            emit_jcc_pending(lo, GT_CC_E, c, &fail_pl);
+            gb(lo, then_b);
+        }
+        {
+            uint8_t bt = ATY_UNKNOWN;
+            int32_t v = lower_block_value(lo, a->body, a->nbody, &bt);
+            if (ATY_IS_STRUCT(bt) || ATY_IS_ENUM(bt)) {
+                lerr(lo, e->line, e->col, "E203", "match 表达式暂不支持聚合结果（%s）", ty_name(lo, bt));
+                bt = ATY_UNKNOWN;
+                emit_move_imm(lo, dst, 0);
+            } else if (v >= 0) {
+                emit_move(lo, dst, v);
+            } else {
+                emit_move_imm(lo, dst, 0);
+            }
+            if (!have_ty && bt != ATY_VOID && bt != ATY_UNKNOWN) {
+                val_ty = bt;
+                have_ty = 1;
+            } else if (have_ty && bt != ATY_VOID && bt != ATY_UNKNOWN && bt != val_ty) {
+                lerr(lo, e->line, e->col, "E201", "match 各分支类型不一致");
+            }
+        }
+        if (!lo->cur_term) emit_jmp_pending(lo, &end_pl);
+        fail_b = mkblock(lo);
+        plist_patch(lo, &fail_pl, fail_b);
+        gb(lo, fail_b);
+        pop_scope(lo);
+    }
+    if (!lo->cur_term) emit_jmp_pending(lo, &end_pl);
+    {
+        uint32_t end_b = mkblock(lo);
+        plist_patch(lo, &end_pl, end_b);
+        gb(lo, end_b);
+    }
+    *ty = have_ty ? val_ty : ATY_I64;
+    return dst;
+}
+
+static void lower_iflet(Lo *lo, AstStmt *s) {
+    uint8_t st = ATY_UNKNOWN;
+    int32_t sv = lower_expr(lo, s->u.iflet.subj, &st);
+    PList fail_pl, end_pl;
+    uint32_t then_b, else_b, end_b;
+    memset(&fail_pl, 0, sizeof(fail_pl));
+    memset(&end_pl, 0, sizeof(end_pl));
+    push_scope(lo);
+    {
+        int32_t c = lower_pat_cond(lo, s->u.iflet.pat, sv, st);
+        then_b = mkblock(lo);
+        emit_jcc_pending(lo, GT_CC_E, c, &fail_pl);
+        gb(lo, then_b);
+    }
+    lower_body(lo, s->u.iflet.body, s->u.iflet.nbody, 0);
+    if (!lo->cur_term) emit_jmp_pending(lo, &end_pl);
+    else_b = mkblock(lo);
+    plist_patch(lo, &fail_pl, else_b);
+    gb(lo, else_b);
+    pop_scope(lo);
+    lower_body(lo, s->u.iflet.else_body, s->u.iflet.nelse, 1);
+    if (!lo->cur_term) emit_jmp_pending(lo, &end_pl);
+    end_b = mkblock(lo);
+    plist_patch(lo, &end_pl, end_b);
+    gb(lo, end_b);
+}
+
+static void lower_whilelet(Lo *lo, AstStmt *s) {
+    uint32_t cond_b, body_b, end_b;
+    int level;
+    cond_b = mkblock(lo);
+    emit_jmp(lo, cond_b);
+    gb(lo, cond_b);
+    push_scope(lo);
+    level = lo->nloops;
+    memset(&lo->pl_brk[level], 0, sizeof(PList));
+    memset(&lo->pl_cont[level], 0, sizeof(PList));
+    {
+        uint8_t st = ATY_UNKNOWN;
+        int32_t sv = lower_expr(lo, s->u.whilelet.subj, &st);
+        int32_t c = lower_pat_cond(lo, s->u.whilelet.pat, sv, st);
+        body_b = mkblock(lo);
+        emit_jcc_pending(lo, GT_CC_E, c, &lo->pl_brk[level]);
+    }
+    gb(lo, body_b);
+    lo->nloops = level + 1;
+    lower_body(lo, s->u.whilelet.body, s->u.whilelet.nbody, 0);
+    lo->nloops = level;
+    if (!lo->cur_term) emit_jmp_pending(lo, &lo->pl_cont[level]);
+    end_b = mkblock(lo);
+    plist_patch(lo, &lo->pl_cont[level], cond_b);
+    plist_patch(lo, &lo->pl_brk[level], end_b);
+    gb(lo, end_b);
+    pop_scope(lo);
+}
+
 static int32_t lower_binary(Lo *lo, AstExpr *e, uint8_t *ty) {
     AstBinOp op = (AstBinOp)e->u.bin.op;
     uint8_t lt = ATY_UNKNOWN, rt = ATY_UNKNOWN;
@@ -861,6 +1301,23 @@ static int32_t lower_binary(Lo *lo, AstExpr *e, uint8_t *ty) {
         bool is_cmp = op == AB_EQ || op == AB_NE || op == AB_LT || op == AB_LE || op == AB_GT || op == AB_GE;
         if (lt == ATY_STR || rt == ATY_STR) {
             lerr(lo, e->line, e->col, "E203", "字符串暂不支持算术/比较运算");
+            *ty = ATY_UNKNOWN;
+            {
+                int32_t d = new_vreg(lo);
+                emit_move_imm(lo, d, 0);
+                return d;
+            }
+        }
+        if (ATY_IS_ENUM(lt) || ATY_IS_ENUM(rt)) {
+            if (lt != rt) {
+                lerr(lo, e->line, e->col, "E202", "枚举运算两侧类型不一致：%s 与 %s", ty_name(lo, lt),
+                     ty_name(lo, rt));
+            } else if (op == AB_EQ || op == AB_NE) {
+                *ty = ATY_BOOL;
+                return lower_compare(lo, op, a, b); /* 文档：枚举 ==/!= 只比较 tag */
+            } else {
+                lerr(lo, e->line, e->col, "E203", "枚举仅支持 ==/!=（%s）", ty_name(lo, lt));
+            }
             *ty = ATY_UNKNOWN;
             {
                 int32_t d = new_vreg(lo);
@@ -916,9 +1373,9 @@ static int32_t lower_unary(Lo *lo, AstExpr *e, uint8_t *ty) {
     int32_t v = lower_expr(lo, e->u.un.sub, &st);
     int32_t dst = new_vreg(lo);
     GtOperand ops[2];
-    if (st == ATY_STR || ATY_IS_STRUCT(st)) {
+    if (st == ATY_STR || ATY_IS_STRUCT(st) || ATY_IS_ENUM(st)) {
         lerr(lo, e->line, e->col, "E203", "%s暂不支持一元运算",
-             st == ATY_STR ? "字符串" : "结构体");
+             st == ATY_STR ? "字符串" : (ATY_IS_ENUM(st) ? "枚举" : "结构体"));
         *ty = ATY_UNKNOWN;
         emit_move_imm(lo, dst, 0);
         return dst;
@@ -1030,6 +1487,10 @@ static int32_t lower_expr(Lo *lo, AstExpr *e, uint8_t *out_ty) {
         return lower_field(lo, e, out_ty);
     case AX_STRUCTLIT:
         return lower_struct_lit(lo, e, out_ty);
+    case AX_ENUMVAL:
+        return lower_enum_val(lo, e, out_ty);
+    case AX_MATCH:
+        return lower_match(lo, e, out_ty);
     default:
         *out_ty = ATY_UNKNOWN;
         {
@@ -1322,15 +1783,12 @@ static void lower_assign(Lo *lo, AstStmt *s) {
     val = lower_expr(lo, s->u.assign.value, &vt);
     if (!v) {
         /* 裸赋值：未定义时自动声明（文档 5.1） */
-        if (ATY_IS_STRUCT(vt)) {
-            StructDef *sd = struct_def_of_ty(lo, vt);
-            if (sd) {
-                uint32_t i;
-                int32_t nv = alloc_fields(lo, sd->nfields);
-                for (i = 0; i < sd->nfields; i++) emit_move(lo, nv + (int32_t)i, val + (int32_t)i);
-                declare_var(lo, s->u.assign.name, nv, vt, 1);
-                return;
-            }
+        if (ATY_IS_STRUCT(vt) || ATY_IS_ENUM(vt)) {
+            uint32_t i, slots = ty_slots(lo, vt);
+            int32_t nv = alloc_fields(lo, slots);
+            for (i = 0; i < slots; i++) emit_move(lo, nv + (int32_t)i, val + (int32_t)i);
+            declare_var(lo, s->u.assign.name, nv, vt, 1);
+            return;
         }
         {
             int32_t nv = new_vreg(lo);
@@ -1344,15 +1802,13 @@ static void lower_assign(Lo *lo, AstStmt *s) {
         return;
     }
     if (s->u.assign.op == GT_TK_ASSIGN) {
-        if (ATY_IS_STRUCT(v->ty)) {
-            StructDef *sd = struct_def_of_ty(lo, v->ty);
-            uint32_t i;
+        if (ATY_IS_STRUCT(v->ty) || ATY_IS_ENUM(v->ty)) {
+            uint32_t i, slots = ty_slots(lo, v->ty);
             if (vt != ATY_UNKNOWN && vt != v->ty) {
                 lerr(lo, s->line, s->col, "E202", "赋值类型不兼容：%s ← %s", ty_name(lo, v->ty), ty_name(lo, vt));
                 return;
             }
-            if (!sd) return;
-            for (i = 0; i < sd->nfields; i++) emit_move(lo, v->vreg + (int32_t)i, val + (int32_t)i);
+            for (i = 0; i < slots; i++) emit_move(lo, v->vreg + (int32_t)i, val + (int32_t)i);
             return;
         }
         if (v->ty != ATY_UNKNOWN && vt != ATY_UNKNOWN && v->ty != vt) {
@@ -1394,19 +1850,16 @@ static void lower_let(Lo *lo, AstStmt *s) {
     if (decl == ATY_VOID || init_ty == ATY_VOID) {
         lerr(lo, s->line, s->col, "E201", "变量 `%s` 不能是 void", s->u.let.name);
     }
-    if (ATY_IS_STRUCT(ty)) {
-        StructDef *sd = struct_def_of_ty(lo, ty);
-        if (sd) {
-            uint32_t i;
-            int32_t nv = alloc_fields(lo, sd->nfields);
-            if (init_ty == ty) {
-                for (i = 0; i < sd->nfields; i++) emit_move(lo, nv + (int32_t)i, v + (int32_t)i);
-            } else {
-                for (i = 0; i < sd->nfields; i++) emit_field_default(lo, nv + (int32_t)i, sd->ftypes[i]);
-            }
-            declare_var(lo, s->u.let.name, nv, ty, s->u.let.is_const ? 0 : (s->u.let.mut ? 1 : 0));
-            return;
+    if (ATY_IS_STRUCT(ty) || ATY_IS_ENUM(ty)) {
+        uint32_t i, slots = ty_slots(lo, ty);
+        int32_t nv = alloc_fields(lo, slots);
+        if (init_ty == ty) {
+            for (i = 0; i < slots; i++) emit_move(lo, nv + (int32_t)i, v + (int32_t)i);
+        } else {
+            emit_default_value(lo, nv, ty);
         }
+        declare_var(lo, s->u.let.name, nv, ty, s->u.let.is_const ? 0 : (s->u.let.mut ? 1 : 0));
+        return;
     }
     {
         int32_t nv = new_vreg(lo);
@@ -1428,8 +1881,14 @@ static void lower_stmt(Lo *lo, AstStmt *s) {
     case AS_IF:
         lower_if_stmt(lo, s);
         break;
+    case AS_IFLET:
+        lower_iflet(lo, s);
+        break;
     case AS_WHILE:
         lower_while(lo, s);
+        break;
+    case AS_WHILELET:
+        lower_whilelet(lo, s);
         break;
     case AS_LOOP:
         lower_loop(lo, s);
@@ -1529,6 +1988,71 @@ static GtFunc *lower_func(Lo *global, AstFunc *af, uint32_t idx) {
     return f;
 }
 
+static void collect_enums(Lo *g, const AstProgram *prog) {
+    uint32_t i, k;
+    /* 第一遍：登记枚举名与变体名（枚举载荷仅支持标量） */
+    for (i = 0; i < prog->nenums; i++) {
+        const AstEnum *ae = prog->enums[i];
+        EnumDef ed;
+        memset(&ed, 0, sizeof(ed));
+        ed.name = gt_xstrdup(ae->name);
+        ed.nvariants = ae->nvariants;
+        ed.variants = (VariantDef *)gt_xcalloc(ae->nvariants ? ae->nvariants : 1, sizeof(VariantDef));
+        for (k = 0; k < ae->nvariants; k++) {
+            ed.variants[k].name = gt_xstrdup(ae->variants[k].name);
+            ed.variants[k].nparams = ae->variants[k].nparams;
+            ed.variants[k].ptypes =
+                (uint8_t *)gt_xcalloc(ae->variants[k].nparams ? ae->variants[k].nparams : 1, 1);
+            if (ae->variants[k].nparams > ed.max_payload) ed.max_payload = ae->variants[k].nparams;
+        }
+        g->enums = (EnumDef *)gt_xrealloc(g->enums, sizeof(EnumDef) * (g->nenums + 1));
+        g->enums[g->nenums++] = ed;
+        for (k = 0; k + 1 < g->nenums; k++) {
+            if (strcmp(g->enums[k].name, ed.name) == 0) {
+                gt_diag(GT_DIAG_ERROR, "%s:%u:1: E000: 重复定义的枚举 `%s`", g->srcname, (unsigned)ae->line,
+                        ae->name);
+                g->errors++;
+            }
+        }
+    }
+}
+
+/* 第二遍：解析枚举载荷类型（在结构体名登记之后调用） */
+static void collect_enum_payloads(Lo *g, const AstProgram *prog) {
+    uint32_t i, k;
+    for (i = 0; i < prog->nenums && i < g->nenums; i++) {
+        const AstEnum *ae = prog->enums[i];
+        for (k = 0; k < ae->nvariants; k++) {
+            uint32_t j;
+            for (j = 0; j < ae->variants[k].nparams; j++) {
+                uint8_t pt = resolve_type(g, ae->variants[k].ptys[j], ae->variants[k].ptynames[j],
+                                          ae->variants[k].line, 1);
+                if (ATY_IS_STRUCT(pt) || ATY_IS_ENUM(pt)) {
+                    gt_diag(GT_DIAG_ERROR, "%s:%u:1: E004: 枚举载荷暂不支持聚合类型（`%s::%s` 第 %u 项）",
+                            g->srcname, (unsigned)ae->variants[k].line, ae->name, ae->variants[k].name,
+                            (unsigned)(j + 1));
+                    g->errors++;
+                    pt = ATY_I64;
+                } else if (pt == ATY_VOID) {
+                    gt_diag(GT_DIAG_ERROR, "%s:%u:1: E201: 枚举载荷不能是 void（`%s::%s`）", g->srcname,
+                            (unsigned)ae->variants[k].line, ae->name, ae->variants[k].name);
+                    g->errors++;
+                    pt = ATY_I64;
+                }
+                g->enums[i].variants[k].ptypes[j] = pt;
+            }
+        }
+    }
+    if (g->nstructs > (ATY_ENUM_BASE - ATY_STRUCT_BASE)) {
+        gt_diag(GT_DIAG_ERROR, "%s:1:1: E000: 结构体数量超过类型编码上限", g->srcname);
+        g->errors++;
+    }
+    if (g->nenums > (256 - ATY_ENUM_BASE)) {
+        gt_diag(GT_DIAG_ERROR, "%s:1:1: E000: 枚举数量超过类型编码上限", g->srcname);
+        g->errors++;
+    }
+}
+
 static void collect_structs(Lo *g, const AstProgram *prog) {
     uint32_t i, k;
     /* 第一遍：登记所有结构体名，保证字段/签名解析时前向引用可见 */
@@ -1551,13 +2075,17 @@ static void collect_structs(Lo *g, const AstProgram *prog) {
             }
         }
     }
-    /* 第二遍：解析字段类型（字段仅支持 i64/bool/str） */
+}
+
+/* 第二遍：解析字段类型（字段仅支持 i64/bool/str） */
+static void collect_struct_fields(Lo *g, const AstProgram *prog) {
+    uint32_t i, k;
     for (i = 0; i < prog->nstructs && i < g->nstructs; i++) {
         const AstStruct *as = prog->structs[i];
         for (k = 0; k < as->nfields; k++) {
             uint8_t ft = resolve_type(g, as->fields[k].ty, as->fields[k].tyname, as->fields[k].line, 1);
-            if (ATY_IS_STRUCT(ft)) {
-                gt_diag(GT_DIAG_ERROR, "%s:%u:1: E004: 字段 `%s.%s` 暂不支持结构体类型（当前仅 i64/bool/str）",
+            if (ATY_IS_STRUCT(ft) || ATY_IS_ENUM(ft)) {
+                gt_diag(GT_DIAG_ERROR, "%s:%u:1: E004: 字段 `%s.%s` 暂不支持聚合类型（当前仅 i64/bool/str）",
                         g->srcname, (unsigned)as->fields[k].line, as->name, as->fields[k].name);
                 g->errors++;
                 ft = ATY_I64;
@@ -1581,8 +2109,8 @@ static void collect_sigs(Lo *g, const AstProgram *prog) {
         memset(&sig, 0, sizeof(sig));
         sig.name = gt_xstrdup(af->name);
         sig.ret = af->has_ret ? resolve_type(g, af->ret_ty, af->ret_tyname, af->line, 1) : ATY_I64;
-        if (ATY_IS_STRUCT(sig.ret)) {
-            gt_diag(GT_DIAG_ERROR, "%s:%u:1: E601: 暂不支持结构体返回值（`%s`）", g->srcname, (unsigned)af->line,
+        if (ATY_IS_STRUCT(sig.ret) || ATY_IS_ENUM(sig.ret)) {
+            gt_diag(GT_DIAG_ERROR, "%s:%u:1: E601: 暂不支持聚合类型返回值（`%s`）", g->srcname, (unsigned)af->line,
                     af->name);
             g->errors++;
             sig.ret = ATY_I64;
@@ -1593,8 +2121,8 @@ static void collect_sigs(Lo *g, const AstProgram *prog) {
             sig.ptypes[k] = af->params[k].has_ty
                                 ? resolve_type(g, af->params[k].ty, af->params[k].tyname, af->params[k].line, 1)
                                 : ATY_I64;
-            if (ATY_IS_STRUCT(sig.ptypes[k])) {
-                gt_diag(GT_DIAG_ERROR, "%s:%u:1: E601: 暂不支持结构体参数（`%s` 的参数 `%s`）", g->srcname,
+            if (ATY_IS_STRUCT(sig.ptypes[k]) || ATY_IS_ENUM(sig.ptypes[k])) {
+                gt_diag(GT_DIAG_ERROR, "%s:%u:1: E601: 暂不支持聚合类型参数（`%s` 的参数 `%s`）", g->srcname,
                         (unsigned)af->params[k].line, af->name, af->params[k].name);
                 g->errors++;
                 sig.ptypes[k] = ATY_I64;
@@ -1663,6 +2191,16 @@ static void free_lo(Lo *g) {
         free(g->structs[i].ftypes);
     }
     free(g->structs);
+    for (i = 0; i < g->nenums; i++) {
+        uint32_t k;
+        free(g->enums[i].name);
+        for (k = 0; k < g->enums[i].nvariants; k++) {
+            free(g->enums[i].variants[k].name);
+            free(g->enums[i].variants[k].ptypes);
+        }
+        free(g->enums[i].variants);
+    }
+    free(g->enums);
     while (g->nscope > 0) pop_scope(g);
     free(g->scopes);
 }
@@ -1695,6 +2233,9 @@ GtFunc **gt_front_lower_source(const char *name, const char *src, uint32_t *out_
     memset(&g, 0, sizeof(g));
     g.srcname = name ? name : "<source>";
     collect_structs(&g, prog);
+    collect_enums(&g, prog);
+    collect_struct_fields(&g, prog);
+    collect_enum_payloads(&g, prog);
     collect_sigs(&g, prog);
     collect_consts(&g, prog);
     if (g.errors == 0) {

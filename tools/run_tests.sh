@@ -50,6 +50,17 @@ if [[ "$structs_out" != "$structs_expect" ]]; then
 fi
 rm -f "./build/structs_demo${EXE}"
 
+echo "[test] frontend enums (match / if let / while let)"
+"./build/gtc${EXE}" build tests/gt/enums.gt -o "./build/enums_demo${EXE}"
+enums_out="$("./build/enums_demo${EXE}")"
+enums_expect="$(printf '颜色::Green\ntrue\ntrue\n形状::Rect(3, 4)\n7\nmid\nnot circle\n1\n2\n3\nfive')"
+if [[ "$enums_out" != "$enums_expect" ]]; then
+  echo "[test] FAIL: enums 输出不匹配" >&2
+  printf '%s\n' "$enums_out" >&2
+  exit 1
+fi
+rm -f "./build/enums_demo${EXE}"
+
 echo "[test] embedded tcc assertion"
 if [[ -f vendor/tinycc/libtcc.a ]]; then
   grep -q "TinyCC" <<<"$doctor_out" || { echo "[test] FAIL: embedded tcc expected but not reported" >&2; exit 1; }
