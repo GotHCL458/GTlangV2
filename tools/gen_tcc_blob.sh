@@ -11,6 +11,11 @@ if [[ -z "$CC" ]]; then
   elif command -v clang >/dev/null 2>&1; then CC=clang
   else CC=cc; fi
 fi
+EXT=""
+LIBS=""
+case "$(uname -s)" in
+  MINGW*|MSYS*|CYGWIN*) EXT=".exe"; LIBS="-luser32 -lgdi32" ;;
+esac
 mkdir -p "$BUILD"
 
 if [[ ! -f "$TCC/config.h" ]]; then
@@ -22,9 +27,14 @@ fi
 
 build_one() {
   local name="$1"; shift
-  local out="$BUILD/$name"
+  local out="$BUILD/$name$EXT"
   if [[ ! -f "$out" ]]; then
-    "$CC" -O2 -DONE_SOURCE=1 "$@" -I"$TCC" -I"$TCC/include" "$TCC/tcc.c" -o "$out" 2>/dev/null || true
+    if ! "$CC" -O2 -DONE_SOURCE=1 "$@" -I"$TCC" -I"$TCC/include" "$TCC/tcc.c" -o "$out" $LIBS; then
+      echo "[tcc-blob] WARN: 构建 $name 失败"
+    fi
+  fi
+  if [[ -f "$out" ]]; then
+    ls -l "$out"
   fi
 }
 build_one tcc_0 -DTCC_TARGET_X86_64 -DTCC_TARGET_PE
@@ -33,6 +43,6 @@ build_one tcc_2 -DTCC_TARGET_X86_64
 build_one tcc_3 -DTCC_TARGET_I386
 
 "$CC" -O2 "$ROOT/tools/gen_blob.c" -o "$BUILD/gen_blob"
-"$BUILD/gen_blob" "$BUILD/tcc_blob.c" "$BUILD/tcc_0" "$BUILD/tcc_1" "$BUILD/tcc_2" "$BUILD/tcc_3" \
-  "$TCC/include/tccdefs.h"
+"$BUILD/gen_blob" "$BUILD/tcc_blob.c" "$BUILD/tcc_0$EXT" "$BUILD/tcc_1$EXT" "$BUILD/tcc_2$EXT" \
+  "$BUILD/tcc_3$EXT" "$TCC/include/tccdefs.h"
 echo "[tcc-blob] build/tcc_blob.c"
