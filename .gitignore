@@ -15,6 +15,10 @@ Cargo.lock
 *.ll
 *.bc
 
+# 内嵌 NASM 发行版（vendor 中的预编译二进制需要入库）
+!vendor/nasm/win64/nasm.exe
+!vendor/nasm/linux64/nasm
+
 # IDE / editor
 .vscode/
 .idea/
@@ -45,3 +49,6 @@ vendor/tinycc/lib/tcc/
 
 # AI-authored plan (not version-controlled)
 docs/PLAN.md
+
+# 本地工具链（WinLibs/MinGW 发行版，不入库）
+mingw64/

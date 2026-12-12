@@ -80,14 +80,10 @@ void gt_platform_print_help(FILE *out) {
         "  build <src.gt> -o <app.exe>   编译并链接为 PE32+ 可执行文件\n"
         "                                默认目标 x86_64-win64，导入表仅含 kernel32.dll\n"
         "  check <src.gt>                只做词法/语法/类型/LIR 检查\n"
-        "  demo hello [-o hello.exe]     生成 Win64 冒烟程序（验证编码器/COFF/PE 链接器/导入表）\n"
-        "  demo isel  [--target=<id>] [-o isel.exe]\n"
-        "                                LIR 程序经 isel/regalloc 链接（PE 或静态 ELF），退出码 42\n"
-        "  demo cinterop --c-object=<obj> [--target=<id>] [-o out]\n"
-        "                                调用内嵌 TCC 编译的 C 函数（互操作冒烟，退出码 42）\n"
+        "  asm <file.asm> -o <out.bin>   用内嵌 NASM 发行版汇编为平铺机器码（--bits=32|64）\n"
         "  cc <file.c> -o <out.exe>      用内嵌改版 TCC 编译 C 源码（调试/互操作）\n"
         "  targets                       列出全部目标（含 32 位 Win32/ELF32）\n"
-        "  doctor                        环境自检（工具链、目标、内嵌 TCC）\n"
+        "  doctor                        环境自检（工具链、目标、内嵌 TCC/NASM）\n"
         "  inspect <app.exe>             查看 PE/ELF/COFF 的段表/符号/重定位/导入\n"
         "  link <a.obj> ... -o <out>     把多个目标文件链接为 PE32/PE32+（--target/--entry）\n"
         "  help | --help                 显示本帮助\n"
@@ -113,14 +109,10 @@ void gt_platform_print_help(FILE *out) {
         "  build <src.gt> -o <app>       编译并链接为静态 ELF64（无 libc）\n"
         "                                默认目标 x86_64-linux，入口 _start，直连 syscall\n"
         "  check <src.gt>                只做词法/语法/类型/LIR 检查\n"
-        "  demo hello [-o hello.exe]     生成 Win64 PE 冒烟程序（验证编码器/COFF/PE 链接器）\n"
-        "  demo isel  [--target=<id>] [-o isel.exe]\n"
-        "                                LIR 程序经 isel/regalloc 链接（PE 或静态 ELF），退出码 42\n"
-        "  demo cinterop --c-object=<obj> [--target=<id>] [-o out]\n"
-        "                                调用内嵌 TCC 编译的 C 函数（互操作冒烟，退出码 42）\n"
+        "  asm <file.asm> -o <out.bin>   用内嵌 NASM 发行版汇编为平铺机器码（--bits=32|64）\n"
         "  cc <file.c> -o <out>          用内嵌改版 TCC 编译 C 源码（调试/互操作）\n"
         "  targets                       列出全部目标（含 32 位 Win32/ELF32）\n"
-        "  doctor                        环境自检（工具链、目标、内嵌 TCC）\n"
+        "  doctor                        环境自检（工具链、目标、内嵌 TCC/NASM）\n"
         "  inspect <app>                 查看 ELF/PE/COFF 的段表/符号/重定位/导入\n"
         "  link <a.o> ... -o <out>       把多个目标文件链接为静态 ELF32/ELF64（--target/--entry）\n"
         "  help | --help                 显示本帮助\n"
@@ -188,6 +180,6 @@ void gt_platform_print_doctor(FILE *out) {
 #endif
     fprintf(out, "  embedded tcc  : %s\n", gt_cc_available() ? gt_cc_version() : "unavailable (build without libtcc)");
     fprintf(out, "  backend       : self-made x86 encoder (x86-64 + i386)\n");
-    fprintf(out, "  codegen       : B3（isel/regalloc + COFF/ELF 写出 + PE/ELF 链接 + 查看器）\n");
+    fprintf(out, "  codegen       : LIR → C（内嵌四目标 TCC）→ 自带 PE/ELF 链接；运行时桩由内嵌 NASM 汇编\n");
     fprintf(out, "  free-standing : supported targets: x86_64-none, i686-none\n");
 }

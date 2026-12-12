@@ -34,8 +34,28 @@ typedef enum GtOp {
     GT_OP_ARG,  /* ops[0]=目标 vreg，ops[1]=参数序号（imm），从 ABI 入参位置读入 */
     GT_OP_ADDR, /* ops[0]=目标 vreg，ops[1]=符号：取符号地址（用于字符串字面量等） */
     GT_OP_CALLI, /* 间接调用：ops[0]=dst，ops[1]=函数指针，ops[2]=环境，ops[3..]=实参 */
+    GT_OP_ASM,   /* 内联汇编块：ops[0]=dst，ops[1]=符号（asm 源文本，经 NASM 汇编为机器码） */
     GT_OP__COUNT
 } GtOp;
+
+typedef enum GtCond {
+    GT_CC_O = 0,
+    GT_CC_NO = 1,
+    GT_CC_B = 2,
+    GT_CC_AE = 3,
+    GT_CC_E = 4,
+    GT_CC_NE = 5,
+    GT_CC_BE = 6,
+    GT_CC_A = 7,
+    GT_CC_S = 8,
+    GT_CC_NS = 9,
+    GT_CC_P = 10,
+    GT_CC_NP = 11,
+    GT_CC_L = 12,
+    GT_CC_GE = 13,
+    GT_CC_LE = 14,
+    GT_CC_G = 15
+} GtCond;
 
 typedef enum GtOperandKind {
     GT_OK_NONE = 0,

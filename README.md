@@ -3,10 +3,11 @@
 **GTLang V2 is a statically-typed, compiled, expression-oriented programming language with native Chinese identifiers.**
 The compiler is self-contained (C99): the frontend lowers to LIR, a **pure C backend** emits portable
 C, and four embedded TinyCC builds (PE32+/PE32/ELF64/ELF32) compile it to objects that the self-made
-PE/ELF linkers turn into executables — no LLVM, no system `ld`, no libc. The original self-made x64
-backend is kept for `gtc demo` / `inspect` and as a build-time fallback.
+PE/ELF linkers turn into executables — no LLVM, no system `ld`, no libc. An **embedded NASM
+distribution** (Windows/Linux hosts, 32/64-bit output) assembles inline `asm {}` blocks,
+`gtc asm`, and the runtime stubs.
 
-> 🚧 **Work in progress.** The self-made backend (x64 + i386, PE/ELF on both hosts) and a GTLang
+> 🚧 **Work in progress.** The pure C backend (four targets, PE/ELF on both hosts) and a GTLang
 > syntax subset frontend are in place.
 
 [中文](README.zh.md) | English
@@ -18,6 +19,7 @@ backend is kept for `gtc demo` / `inspect` and as a build-time fallback.
 | Item | State |
 | --- | --- |
 | Backend (pure C → embedded TCC → self-made linkers) | ✅ x86_64-win64 / x86_64-linux / i686-win32 / i686-linux |
+| Assembly (embedded NASM + inline `asm {}`) | ✅ Windows/Linux hosts × 32/64-bit targets |
 | Frontend (lexer/parser/types/LIR) | 🚧 syntax subset (below); unsupported constructs report E00x |
 | Viewer & multi-object linking | ✅ `gtc inspect` / `gtc link` |
 | Embedded TinyCC | ✅ `gtc cc` (Windows/Linux) |
@@ -31,7 +33,7 @@ gtc build <src.gt> -o <out> [--target=<id>]   compile+link to PE32+/PE32 or stat
 gtc check <src.gt>                            lexer/parser/type/LIR checks only
 gtc inspect <obj|exe>                         sections/symbols/relocs/imports/phdrs
 gtc link <a.o> ... -o <out> [--entry=<sym>]   link multiple object files
-gtc demo <hello|isel|cinterop>                backend/interop smoke tests
+gtc asm <file.asm> -o <out.bin> [--bits=32|64]  assemble flat machine code via embedded NASM
 gtc cc [-c] <file.c> [-o <out>]               compile C via embedded TCC
 gtc targets | doctor | help | --version       environment and target info
 ```

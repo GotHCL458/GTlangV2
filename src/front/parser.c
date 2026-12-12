@@ -739,6 +739,12 @@ static AstExpr *parse_primary(Ps *p) {
         advance(p);
         return e;
     }
+    case GT_TK_ASMRAW: {
+        AstExpr *e = new_expr(AX_ASM, t->line, t->col);
+        e->u.dec = dup_text(t->text);
+        advance(p);
+        return e;
+    }
     case GT_TK_STRING: {
         char *txt = dup_text(t->text);
         AstExpr *e = build_interp(p, txt, t->line, t->col);
@@ -972,6 +978,12 @@ static AstExpr *parse_pat_literal(Ps *p) {
     }
     case GT_TK_DECIMAL: {
         AstExpr *e = new_expr(AX_DECIMAL, t->line, t->col);
+        e->u.dec = dup_text(t->text);
+        advance(p);
+        return e;
+    }
+    case GT_TK_ASMRAW: {
+        AstExpr *e = new_expr(AX_ASM, t->line, t->col);
         e->u.dec = dup_text(t->text);
         advance(p);
         return e;
@@ -1925,17 +1937,12 @@ static AstStmt *parse_stmt(Ps *p) {
         }
         return wrap;
     }
-    /* asm { ... }：当前后端不支持内联汇编，按空块接受 */
-    if (at(p, GT_TK_IDENT) && strcmp(t->text, "asm") == 0 && peek(p, 1)->kind == GT_TK_LBRACE) {
-        AstStmt *noop = new_stmt(AS_BLOCK, t->line, t->col);
+    /* asm { ... }：交给内嵌 NASM 子集汇编器生成机器码 */
+    if (at(p, GT_TK_ASMRAW)) {
+        AstStmt *s = new_stmt(AS_ASM, t->line, t->col);
+        s->u.asmtext = dup_text(t->text);
         advance(p);
-        {
-            AstStmt *blk = parse_block(p);
-            if (!blk) return NULL;
-            free_body(blk->u.block.body, blk->u.block.nbody);
-            free(blk);
-        }
-        return noop;
+        return s;
     }
     /* 表达式语句 / 赋值 / := 推导声明 */
     if (at(p, GT_TK_IDENT) && peek(p, 1)->kind == GT_TK_COLONEQ) {
@@ -2596,6 +2603,9 @@ static void free_body(AstStmt **body, uint32_t n) {
         case AS_DEFER:
             free_expr(s->u.deferx);
             break;
+        case AS_ASM:
+            free(s->u.asmtext);
+            break;
         case AS_THROW:
             free_expr(s->u.throwx);
             break;
@@ -2653,6 +2663,9 @@ static void free_expr(AstExpr *e) {
         free(e->u.str);
         break;
     case AX_DECIMAL:
+        free(e->u.dec);
+        break;
+    case AX_ASM:
         free(e->u.dec);
         break;
     case AX_IDENT:

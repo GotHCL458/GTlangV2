@@ -1,7 +1,5 @@
 #include "gt_abi.h"
 
-#include "gt_x64.h"
-
 static const GtAbi k_win64 = {
     GT_ABI_WIN64,
     "win64",
@@ -28,7 +26,7 @@ static const GtAbi k_sysv64 = {
     false,
 };
 
-/* i686：EAX/ECX/EDX 作为 isel 暂存寄存器，因此分配器只使用 EBX/ESI/EDI */
+/* i686：EAX/ECX/EDX 为易失寄存器（cdecl 返回值用 EAX），保留列表取 EBX/ESI/EDI */
 static const GtAbi k_win32 = {
     GT_ABI_WIN32,
     "win32",

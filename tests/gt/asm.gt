@@ -1,0 +1,32 @@
+// 内联汇编（64 位目标）：asm 块 → 内嵌 NASM 发行版汇编 → .text 段机器码 → 按函数调用。
+// 覆盖立即数运算、标签/条件跳转、乘法，以及语句形式（结果丢弃）。
+fn main() -> i64 {
+    let v = asm {
+        mov rax, 40
+        add rax, 2
+    }
+    put(v)
+
+    let s = asm {
+        xor rax, rax
+        mov rcx, 1
+    loop_top:
+        add rax, rcx
+        inc rcx
+        cmp rcx, 10
+        jle loop_top
+    }
+    put(s)
+
+    let m = asm {
+        mov rax, 7
+        imul rax, 6
+    }
+    put(m)
+
+    asm {
+        nop
+        nop
+    }
+    return 0
+}

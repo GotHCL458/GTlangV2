@@ -26,19 +26,13 @@ jobs:
           printf 'int gt_cblock_probe(void){ return 42; }\n' > /tmp/t.c
           ./build/gtc cc -c /tmp/t.c -o /tmp/t.o
           file /tmp/t.o
-      - name: isel 冒烟（双目标：Linux 原生运行 + PE 形态）
+      - name: 内联汇编跨目标（内嵌 NASM → PE 形态 + 查看器）
         run: |
-          ./build/gtc demo isel --target=x86_64-linux -o /tmp/isel-linux
-          file /tmp/isel-linux
-          file /tmp/isel-linux | grep -q "ELF 64-bit"
-          set +e
-          /tmp/isel-linux
-          rc=$?
-          set -e
-          echo "linux native exit: $rc"
-          test "$rc" -eq 42
-          ./build/gtc demo isel --target=x86_64-win64 -o /tmp/isel-win.exe
-          file /tmp/isel-win.exe | grep -q "PE32+"
+          ./build/gtc build tests/gt/asm.gt --target=x86_64-win64 -o /tmp/asm-win.exe
+          file /tmp/asm-win.exe | grep -q "PE32+"
+          ./build/gtc build tests/gt/asm32.gt --target=i686-win32 -o /tmp/asm-win32.exe
+          file /tmp/asm-win32.exe | grep -q "PE32"
+          ./build/gtc inspect /tmp/asm-win.exe | grep -q "PE32+"
       - name: 前端编译与原生运行（x86_64-linux / i686-linux）
         run: |
           ./build/gtc check tests/gt/demo.gt
@@ -215,20 +209,6 @@ jobs:
           test "$(/tmp/ms64)" = "$expect"
           ./build/gtc build tests/gt/misc.gt --target=i686-linux -o /tmp/ms32
           test "$(/tmp/ms32)" = "$expect"
-      - name: C 互操作（内嵌 TCC 目标文件 + LIR，原生运行）
-        run: |
-          printf 'int gt_add(int a,int b){return a+b;}\n' > /tmp/gtadd.c
-          ./build/gtc cc -c /tmp/gtadd.c -o /tmp/gtadd.o
-          file /tmp/gtadd.o
-          readelf -r /tmp/gtadd.o | head -20 || true
-          readelf -s /tmp/gtadd.o | head -20 || true
-          ./build/gtc demo cinterop --c-object=/tmp/gtadd.o --target=x86_64-linux -o /tmp/ci-linux
-          set +e
-          /tmp/ci-linux
-          rc=$?
-          set -e
-          echo "cinterop linux exit: $rc"
-          test "$rc" -eq 42
       - name: 输出编码自适配
         run: |
           ./build/gtc help | grep -q 编译器
@@ -261,20 +241,20 @@ jobs:
       - name: 单元测试 + 平台差异断言（含内嵌 TCC 探针）
         shell: bash
         run: bash tools/run_tests.sh
-      - name: PE 冒烟（编译 + 运行）
+      - name: 内嵌 NASM 发行版（asm 子命令 + 内联汇编原生运行）
         shell: bash
         run: |
-          ./build/gtc.exe demo hello -o hello.exe
-          ./hello.exe | grep -q "hello, gt world!"
-          ./build/gtc.exe demo isel --target=x86_64-win64 -o isel.exe
-          set +e
-          ./isel.exe
-          rc=$?
-          set -e
-          echo "win native exit: $rc"
-          test "$rc" -eq 42
-          ./build/gtc.exe demo isel --target=x86_64-linux -o isel.elf
-          file isel.elf | grep -q "ELF 64-bit"
+          ./build/gtc.exe doctor | grep -q "内嵌发行版"
+          printf 'mov rax, 42\n' > a.asm
+          ./build/gtc.exe asm a.asm -o a.bin --bits=64
+          test -s a.bin
+          printf 'mov eax, 42\n' > a32.asm
+          ./build/gtc.exe asm a32.asm -o a32.bin --bits=32
+          test -s a32.bin
+          ./build/gtc.exe build tests/gt/asm.gt --target=x86_64-win64 -o asm64.exe
+          test "$(./asm64.exe)" = "$(printf '42\n55\n42')"
+          ./build/gtc.exe build tests/gt/asm32.gt --target=i686-win32 -o asm32.exe
+          test "$(./asm32.exe)" = "$(printf '42\n55\n42')"
       - name: 前端编译与原生运行（PE32+ / PE32）
         shell: bash
         run: |
@@ -473,23 +453,6 @@ jobs:
           test "$(./ms64.exe)" = "$expect"
           ./build/gtc.exe build tests/gt/misc.gt --target=i686-win32 -o ms32.exe
           test "$(./ms32.exe)" = "$expect"
-      - name: C 互操作（内嵌 TCC/COFF + LIR，原生运行）
-        shell: bash
-        run: |
-          printf 'int gt_add(int a,int b){return a+b;}\n' > gtadd.c
-          ./build/gtc.exe cc -c gtadd.c -o gtadd.obj
-          od -An -tx1 -N2 gtadd.obj
-          # TCC 的 -c 统一产出 ELF 目标文件（即使 PE 目标），由统一读取器并入 PE/ELF 链接
-          od -An -tx1 -N2 gtadd.obj | grep -q "7f 45"
-          ./build/gtc.exe demo cinterop --c-object=gtadd.obj --target=x86_64-win64 -o ci.exe
-          set +e
-          ./ci.exe
-          rc=$?
-          set -e
-          echo "cinterop win exit: $rc"
-          test "$rc" -eq 42
-          ./build/gtc.exe demo cinterop --c-object=gtadd.obj --target=x86_64-linux -o ci.elf
-          file ci.elf | grep -q "ELF 64-bit"
       - name: 输出编码自适配
         shell: bash
         run: |

@@ -12,19 +12,23 @@ New-Item -ItemType Directory -Force -Path $build | Out-Null
 & (Join-Path $PSScriptRoot 'gen_tcc_blob.ps1')
 if ($LASTEXITCODE -ne 0) { throw 'gen_tcc_blob failed' }
 
+# 内嵌 NASM 发行版（双端多架构汇编）
+& (Join-Path $PSScriptRoot 'gen_nasm_blob.ps1')
+if ($LASTEXITCODE -ne 0) { throw 'gen_nasm_blob failed' }
+
 $srcs = @(
     'src/back/cgen.c', 'src/back/tccrt.c',
     'src/common.c', 'src/diag.c', 'src/platform.c', 'src/encoding.c',
     'src/ir/lir.c', 'src/ir/verify.c', 'src/ir/dump.c', 'src/ir/opt.c',
-    'src/x64/encode.c', 'src/x64/disasm.c', 'src/x64/stubs.c', 'src/x64/regalloc.c', 'src/x64/isel.c',
-    'src/x64/abi.c',
+    'src/target/abi.c',
     'src/obj/obj.c', 'src/obj/coff.c', 'src/obj/elf.c', 'src/obj/read.c', 'src/obj/inspect.c',
     'src/link/pe.c', 'src/link/elf64.c',
     'src/front/lexer.c', 'src/front/parser.c', 'src/front/lower.c', 'src/front/front.c',
-    'src/runtime/minirt.c', 'src/runtime/putrt.c', 'src/demo/hello_pe.c', 'src/demo/isel_pe.c', 'src/demo/cinterop.c',
+    'src/runtime/rtstub.c', 'src/asm/embed.c',
     'src/cc/tcc_bridge.c'
 ) | ForEach-Object { Join-Path $root $_ }
 $srcs += Join-Path $build 'tcc_blob.c'
+$srcs += Join-Path $build 'nasm_blob.c'
 
 $common = @('-std=c99', '-Wall', '-Wextra', '-Wno-unused-parameter', "-I$(Join-Path $root 'include')", '-DGT_NO_TCC', '-DGT_EMBED_TCC', '-D_CRT_SECURE_NO_WARNINGS')
 if ($Dev) { $common += @('-O0', '-g') } else { $common += '-O2' }

@@ -26,30 +26,6 @@ static bool has_main(GtFunc **funcs, uint32_t n) {
     return false;
 }
 
-/* 把字符串字面量写进 .rdata 并登记符号（LIR 里的 GT_OP_ADDR 已引用同名符号） */
-static void add_string_literals(GtObject *obj) {
-    uint32_t i, n = gt_front_string_count();
-    int sec = -1;
-    if (!n) return;
-    for (i = 0; i < obj->nsections; i++) {
-        if (strcmp(obj->sections[i].name, ".rdata") == 0) sec = (int)i;
-    }
-    if (sec < 0) {
-        uint32_t s = gt_obj_add_section(obj, ".rdata", GT_SEC_RDONLY, 1);
-        if (s == (uint32_t)-1) return;
-        sec = (int)s;
-    }
-    for (i = 0; i < n; i++) {
-        const GtStrLit *lit = gt_front_string_at(i);
-        uint32_t off;
-        if (!lit) continue;
-        off = gt_obj_reserve(obj, (uint32_t)sec, lit->len + 1);
-        gt_obj_write_bytes(obj, (uint32_t)sec, off, lit->data, lit->len);
-        gt_obj_write_bytes(obj, (uint32_t)sec, off + lit->len, "", 1);
-        gt_obj_add_symbol(obj, lit->name, GT_SYM_LOCAL, (uint32_t)sec, off, NULL);
-    }
-}
-
 /* ---------------- 用户模块 import 展开 ----------------
  * 文档第 12 节：import a.b.c / import "工具.gt" [as 别名]。
  * 这里在源码层展开：递归读入模块文件并拼接为同一编译单元；别名限定访问
@@ -536,12 +512,16 @@ int gt_front_check_source(const char *name, const char *src) {
 int gt_front_build_source(const char *name, const char *src, const char *target_id, const char *out_path,
                           char *err, size_t errcap) {
     int errors = 0;
-    uint32_t n = 0, i;
+    uint32_t n = 0;
     GtFunc **funcs = gt_front_lower_source(name, src, &n, &errors);
     const GtAbi *abi;
     bool win, is_linux, bits32;
     GtObject *obj;
     const char *entry;
+    const char *tid;
+    char *csrc;
+    char *objpath;
+    GtObject *rt;
     int rc;
 
     if (!funcs) {
@@ -558,86 +538,53 @@ int gt_front_build_source(const char *name, const char *src, const char *target_
     win = (abi->kind == GT_ABI_WIN64 || abi->kind == GT_ABI_WIN32);
     is_linux = !win;
     bits32 = (abi->bits == 32);
+    tid = target_id ? target_id : gt_platform()->host_target;
 
-    /* 纯 C 后端：LIR → C → 内嵌 TCC（四目标各一份）→ 自带链接器 */
-    if (gt_tcc_backend_available()) {
-        const char *tid = target_id ? target_id : gt_platform()->host_target;
-        if (strcmp(tid, "x86_64-win64") == 0 || strcmp(tid, "i686-win32") == 0 ||
-            strcmp(tid, "x86_64-linux") == 0 || strcmp(tid, "i686-linux") == 0) {
-            char *csrc = gt_cgen_source((const GtFunc *const *)funcs, n, (uint8_t)abi->bits);
-            char *objpath;
-            if (getenv("GT_DUMP_C")) {
-                FILE *df = fopen("build/generated.c", "wb");
-                if (df) {
-                    fwrite(csrc, 1, strlen(csrc), df);
-                    fclose(df);
-                }
-            }
-            objpath = gt_tcc_compile_obj(csrc, tid, err, errcap);
-            GtObject *rt;
-            gt_cgen_free(csrc);
-            if (!objpath) {
-                free_funcs(funcs, n);
-                return -1;
-            }
-            obj = gt_obj_read(objpath, err, errcap);
-            if (!getenv("GT_KEEP_TMP")) remove(objpath);
-            free(objpath);
-            free_funcs(funcs, n);
-            if (!obj) return -1;
-            rt = gt_obj_new();
-            if (!rt) {
-                gt_obj_free(obj);
-                return -1;
-            }
-            gt_obj_add_section(rt, ".text", GT_SEC_TEXT, 16);
-            gt_rt_add_exit(rt, abi);
-            gt_rt_add_write(rt, abi);
-            if (win) gt_rt_add_start(rt, abi, "main");
-            if (gt_obj_merge(obj, rt, err, errcap) != 0) {
-                gt_obj_free(rt);
-                gt_obj_free(obj);
-                return -1;
-            }
-            gt_obj_free(rt);
-            entry = win ? "__gt_start" : "main";
-            if (bits32) {
-                rc = is_linux ? gt_elf_link32(obj, out_path, entry, err, errcap)
-                              : gt_pe_link32(obj, out_path, entry, err, errcap);
-            } else {
-                rc = is_linux ? gt_elf_link(obj, out_path, entry, err, errcap)
-                              : gt_pe_link(obj, out_path, entry, err, errcap);
-            }
-            gt_obj_free(obj);
-            return rc;
-        }
-    }
-
-    if (bits32 && gt_front_used_floats()) {
-        gt_diag(GT_DIAG_ERROR, "%s:1:1: E004: 32 位目标暂不支持浮点（旧后端限制）", name ? name : "<source>");
+    /* 唯一后端：LIR → C → 内嵌 TCC（四目标各一份）→ 自带链接器。
+     * 运行时桩（__gt_write/__gt_exit/__gt_start/_start）由内嵌 NASM 汇编后并入。 */
+    if (!gt_tcc_backend_available() || (strcmp(tid, "x86_64-win64") != 0 && strcmp(tid, "i686-win32") != 0 &&
+                                       strcmp(tid, "x86_64-linux") != 0 && strcmp(tid, "i686-linux") != 0)) {
+        gt_diag(GT_DIAG_ERROR, "%s:1:1: E004: 目标 `%s` 不可用（需要内嵌 TCC 的 C 后端，支持四目标）",
+                name ? name : "<source>", tid);
         free_funcs(funcs, n);
-        if (err && errcap) snprintf(err, errcap, "32 位目标暂不支持浮点\n");
+        if (err && errcap) snprintf(err, errcap, "目标 %s 不可用\n", tid);
         return -1;
     }
-    for (i = 0; i < n; i++) funcs[i]->bits = (uint8_t)abi->bits;
-    if (getenv("GT_DUMP_LIR")) {
-        for (i = 0; i < n; i++) gt_ir_dump(funcs[i], stderr);
+    csrc = gt_cgen_source((const GtFunc *const *)funcs, n, (uint8_t)abi->bits);
+    if (getenv("GT_DUMP_C")) {
+        FILE *df = fopen("build/generated.c", "wb");
+        if (df) {
+            fwrite(csrc, 1, strlen(csrc), df);
+            fclose(df);
+        }
     }
-
-    obj = gt_codegen_build((const GtFunc *const *)funcs, n, abi, err, errcap);
+    objpath = gt_tcc_compile_obj(csrc, tid, err, errcap);
+    gt_cgen_free(csrc);
+    if (!objpath) {
+        free_funcs(funcs, n);
+        return -1;
+    }
+    obj = gt_obj_read(objpath, err, errcap);
+    if (!getenv("GT_KEEP_TMP")) remove(objpath);
+    free(objpath);
     free_funcs(funcs, n);
     if (!obj) return -1;
-
-    gt_rt_add_exit(obj, abi);
-    gt_rt_add_puts(obj, abi);
-    if (!bits32 && gt_front_used_floats()) gt_rt_add_floats(obj, abi);
-    add_string_literals(obj);
-    if (win) {
-        gt_rt_add_start(obj, abi, "main");
-        entry = "__gt_start";
-    } else {
-        entry = "main";
+    rt = gt_obj_new();
+    if (!rt) {
+        gt_obj_free(obj);
+        return -1;
     }
+    gt_obj_add_section(rt, ".text", GT_SEC_TEXT, 16);
+    gt_rt_add_exit(rt, abi);
+    gt_rt_add_write(rt, abi);
+    gt_rt_add_start(rt, abi, "main");
+    if (gt_obj_merge(obj, rt, err, errcap) != 0) {
+        gt_obj_free(rt);
+        gt_obj_free(obj);
+        return -1;
+    }
+    gt_obj_free(rt);
+    entry = win ? "__gt_start" : "_start";
     if (bits32) {
         rc = is_linux ? gt_elf_link32(obj, out_path, entry, err, errcap)
                       : gt_pe_link32(obj, out_path, entry, err, errcap);

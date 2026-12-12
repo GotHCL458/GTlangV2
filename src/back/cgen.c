@@ -1,13 +1,22 @@
 #include "gt_cgen.h"
 
+#include "gt_diag.h"
 #include "gt_front.h"
 #include "gt_ir.h"
-#include "gt_x64.h"
+#include "gt_nasm.h"
 
 #include <stdarg.h>
 
 /* LIR → 可移植 C 源码（含 C 运行时）。所有虚拟寄存器都映射为 u64 数组元素；
- * 控制流用 goto/label；调用保留符号名（用户函数改名为 gtf_<idx>）。 */
+ * 控制流用 goto/label；调用保留符号名（用户函数改名为 gtf_<idx>）。
+ * 内联汇编（GT_OP_ASM）由内嵌 NASM 发行版汇编为机器码，以 .text 段静态数组承载，
+ * 调用点按函数指针间接调用。 */
+
+typedef struct CgAsm {
+    const char *text;
+    uint8_t *code;
+    uint32_t len;
+} CgAsm;
 
 typedef struct Cg {
     GtBuf *b;
@@ -16,6 +25,8 @@ typedef struct Cg {
     uint8_t bits;
     char **externs;
     uint32_t nexterns;
+    CgAsm *asms;
+    uint32_t nasms;
 } Cg;
 
 static void o(Cg *c, const char *s) { gt_buf_add(c->b, s, strlen(s)); }
@@ -1598,6 +1609,82 @@ static const char *cond_expr(int cc) {
     }
 }
 
+static int asm_find(Cg *c, const char *text) {
+    uint32_t i;
+    if (!text) return -1;
+    for (i = 0; i < c->nasms; i++) {
+        if (strcmp(c->asms[i].text, text) == 0) return (int)i;
+    }
+    return -1;
+}
+
+/* GT_OP_ASM 的 ops[1].sym 是前端字符串池里的名字（形如 __gt_sN），
+ * 这里取回实际文本（前端字符串表保存了原始字节）。 */
+static char *asm_text_of(const char *sym) {
+    uint32_t i;
+    if (!sym) return NULL;
+    for (i = 0; i < gt_front_string_count(); i++) {
+        const GtStrLit *lit = gt_front_string_at(i);
+        char *t;
+        if (!lit || !lit->name || strcmp(lit->name, sym) != 0) continue;
+        t = (char *)malloc((size_t)lit->len + 1);
+        if (!t) return NULL;
+        memcpy(t, lit->data, lit->len);
+        t[lit->len] = '\0';
+        return t;
+    }
+    return NULL;
+}
+
+/* 收集并汇编一段内联汇编文本；相同文本只汇编一次（去重）。返回索引，失败返回 -1。 */
+static int asm_collect(Cg *c, const char *sym) {
+    int idx = asm_find(c, sym);
+    char err[1024];
+    uint8_t *code = NULL;
+    uint32_t len = 0;
+    char *text;
+    if (idx >= 0) return idx;
+    text = asm_text_of(sym);
+    if (!text) return -1;
+    idx = (int)c->nasms;
+    c->asms = (CgAsm *)gt_xrealloc(c->asms, sizeof(CgAsm) * (c->nasms + 1));
+    c->asms[idx].text = sym;
+    c->asms[idx].code = NULL;
+    c->asms[idx].len = 0;
+    c->nasms++;
+    err[0] = '\0';
+    if (!*text) { /* 空块：调用点直接得 0 */
+        free(text);
+        return idx;
+    }
+    if (!gt_nasm_assemble(text, c->bits, &code, &len, err, sizeof(err))) {
+        gt_diag(GT_DIAG_ERROR, "内联汇编编译失败（目标 %u 位）: %s", (unsigned)c->bits,
+                err[0] ? err : "未知错误");
+        free(text);
+        return -1;
+    }
+    free(text);
+    c->asms[idx].code = code;
+    c->asms[idx].len = len;
+    return idx;
+}
+
+static void emit_asm_blobs(Cg *c) {
+    uint32_t i, k;
+    bool any = false;
+    for (i = 0; i < c->nasms; i++) {
+        if (!c->asms[i].code) continue;
+        if (!any) {
+            o(c, "/* 内联汇编机器码：置于 .text 段，按函数指针调用 */\n");
+            any = true;
+        }
+        of(c, "__attribute__((section(\".text\"))) static const unsigned char __gt_asm_%u[] = {", i);
+        for (k = 0; k < c->asms[i].len; k++) of(c, "%u,", (unsigned)c->asms[i].code[k]);
+        o(c, "195};\n"); /* 尾部补 ret（0xC3）：块内未显式返回时也能安全回到调用点 */
+    }
+    if (any) o(c, "\n");
+}
+
 static void emit_inst(Cg *c, const GtInst *ins) {
     switch ((GtOp)ins->op) {
     case GT_OP_NOP:
@@ -1721,6 +1808,22 @@ static void emit_inst(Cg *c, const GtInst *ins) {
         o(c, ");\n");
         break;
     }
+    case GT_OP_ASM: {
+        int idx = asm_find(c, ins->ops[1].sym);
+        o(c, "  ");
+        emit_opnd(c, &ins->ops[0]);
+        if (idx < 0 || !c->asms[idx].code) {
+            o(c, " = 0;\n"); /* 汇编阶段已报错 */
+            break;
+        }
+        if (c->bits == 32) {
+            /* 32 位调用约定用 edx:eax 返回 64 位：只取 eax 并零扩展，避免高位残留 */
+            of(c, " = (u64)((u32 (*)(void))(const void *)__gt_asm_%d)();\n", idx);
+        } else {
+            of(c, " = ((u64 (*)(void))(const void *)__gt_asm_%d)();\n", idx);
+        }
+        break;
+    }
     case GT_OP_ARG:
         of(c, "  vr[%d] = fp%lld;\n", ins->ops[0].id, (long long)ins->ops[1].imm);
         break;
@@ -1820,6 +1923,17 @@ char *gt_cgen_source(const GtFunc *const *funcs, uint32_t nfuncs, uint8_t bits) 
     o(&c, bits == 32 ? "typedef unsigned int gt_word;\n" : "typedef unsigned long long gt_word;\n");
     o(&c, k_runtime);
 
+    /* 内联汇编：先收集并汇编（宿主侧执行内嵌 NASM），再输出机器码数组 */
+    for (i = 0; i < nfuncs; i++) {
+        const GtFunc *f = funcs[i];
+        uint32_t k;
+        for (k = 0; k < f->ninsts; k++) {
+            const GtInst *ins = &f->insts[k];
+            if ((GtOp)ins->op == GT_OP_ASM && ins->nops > 1) asm_collect(&c, ins->ops[1].sym);
+        }
+    }
+    emit_asm_blobs(&c);
+
     /* 字符串字面量 */
     for (i = 0; i < gt_front_string_count(); i++) {
         const GtStrLit *lit = gt_front_string_at(i);
@@ -1870,6 +1984,8 @@ char *gt_cgen_source(const GtFunc *const *funcs, uint32_t nfuncs, uint8_t bits) 
     gt_buf_free(c.b);
     for (i = 0; i < c.nexterns; i++) free(c.externs[i]);
     free(c.externs);
+    for (i = 0; i < c.nasms; i++) free(c.asms[i].code);
+    free(c.asms);
     return result;
 }
 

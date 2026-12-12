@@ -1,5 +1,5 @@
+#include "gt_abi.h"
 #include "gt_cc.h"
-#include "gt_codegen.h"
 #include "gt_common.h"
 #include "gt_front.h"
 
@@ -7,9 +7,9 @@
 #include "gt_encoding.h"
 #include "gt_diag.h"
 #include "gt_ir.h"
+#include "gt_nasm.h"
 #include "gt_obj.h"
 #include "gt_platform.h"
-#include "gt_x64.h"
 
 static int read_file(const char *path, char **out) {
     FILE *f = fopen(path, "rb");
@@ -49,11 +49,68 @@ static int cmd_targets(void) {
 static const char *output_kind(const char *target);
 
 static int cmd_doctor(void) {
-    uint32_t nstubs = 0;
-    const GtStub *stubs = gt_stub_table(&nstubs);
+    char ver[256];
+    char err[256];
     gt_platform_print_doctor(stdout);
-    printf("  code stubs    : %u（%s ...）\n", (unsigned)nstubs, nstubs ? stubs[0].name : "-");
-    printf("  status        : B3（编码器/isel/regalloc/COFF+ELF 写出/PE+ELF 链接/查看器/多目标链接）\n");
+    if (gt_nasm_embedded_version(ver, sizeof(ver))) {
+        printf("  nasm          : 内嵌发行版 %s（%s）\n", ver, gt_nasm_embedded_path() ? gt_nasm_embedded_path() : "-");
+    } else {
+        printf("  nasm          : 不可用（%s）\n",
+               gt_nasm_embedded_ready(err, sizeof(err)) ? "未内嵌" : err);
+    }
+    printf("  backend       : LIR → C（内嵌四目标 TCC）→ 自带 PE/ELF 链接器；运行时桩由内嵌 NASM 汇编\n");
+    return 0;
+}
+
+static int cmd_asm(int argc, char **argv) {
+    const char *in = NULL;
+    const char *out = NULL;
+    int bits = 64;
+    char *src = NULL;
+    uint8_t *code = NULL;
+    uint32_t len = 0;
+    char err[2048];
+    FILE *f;
+    int i;
+
+    for (i = 0; i < argc; i++) {
+        if (strcmp(argv[i], "-o") == 0 && i + 1 < argc) {
+            out = argv[++i];
+        } else if (strncmp(argv[i], "--bits=", 7) == 0) {
+            bits = atoi(argv[i] + 7);
+        } else if (!in && argv[i][0] != '-') {
+            in = argv[i];
+        }
+    }
+    if (!in || !out) {
+        gt_diag(GT_DIAG_ERROR, "asm: 用法: gtc asm <file.asm> -o <out.bin> [--bits=32|64]");
+        return 2;
+    }
+    if (bits != 32 && bits != 64) {
+        gt_diag(GT_DIAG_ERROR, "asm: --bits 只支持 32 或 64");
+        return 2;
+    }
+    if (read_file(in, &src) != 0) {
+        gt_diag(GT_DIAG_ERROR, "asm: 无法读取 %s", in);
+        return 1;
+    }
+    err[0] = '\0';
+    if (!gt_nasm_assemble(src, bits, &code, &len, err, sizeof(err))) {
+        free(src);
+        gt_diag(GT_DIAG_ERROR, "asm: 汇编失败\n%s", err[0] ? err : "(no diagnostics)");
+        return 1;
+    }
+    free(src);
+    f = fopen(out, "wb");
+    if (!f || (len && fwrite(code, 1, len, f) != len)) {
+        if (f) fclose(f);
+        free(code);
+        gt_diag(GT_DIAG_ERROR, "asm: 无法写入 %s", out);
+        return 1;
+    }
+    fclose(f);
+    free(code);
+    printf("gtc: %s 已生成（%d 位机器码 %u 字节，内嵌 NASM 发行版）\n", out, bits, (unsigned)len);
     return 0;
 }
 
@@ -293,52 +350,6 @@ static int cmd_link(int argc, char **argv) {
     return 0;
 }
 
-static int cmd_demo(int argc, char **argv) {
-    const char *which = NULL;
-    const char *out = "hello.exe";
-    const char *target = NULL;
-    const char *cobj = NULL;
-    char err[512];
-    int i;
-
-    for (i = 0; i < argc; i++) {
-        if (strcmp(argv[i], "-o") == 0 && i + 1 < argc) {
-            out = argv[++i];
-        } else if (strncmp(argv[i], "--target=", 9) == 0) {
-            target = argv[i] + 9;
-        } else if (strncmp(argv[i], "--c-object=", 11) == 0) {
-            cobj = argv[i] + 11;
-        } else if (!which) {
-            which = argv[i];
-        }
-    }
-    if (!which || (strcmp(which, "hello") != 0 && strcmp(which, "isel") != 0 && strcmp(which, "cinterop") != 0)) {
-        gt_diag(GT_DIAG_ERROR, "demo: 用法: gtc demo <hello|isel|cinterop> [--target=<id>] [--c-object=<obj>] [-o out]");
-        return 2;
-    }
-    err[0] = '\0';
-    if (strcmp(which, "hello") == 0) {
-        if (gt_demo_hello_pe(out, err, sizeof(err)) != 0) {
-            gt_diag(GT_DIAG_ERROR, "demo: 生成失败\n%s", err[0] ? err : "(no diagnostics)");
-            return 1;
-        }
-        printf("gtc: %s 已生成（PE32+ / x86-64，导入 kernel32.dll，入口 mainCRTStartup）\n", out);
-    } else if (strcmp(which, "isel") == 0) {
-        if (gt_demo_isel(target, out, err, sizeof(err)) != 0) {
-            gt_diag(GT_DIAG_ERROR, "demo: 生成失败\n%s", err[0] ? err : "(no diagnostics)");
-            return 1;
-        }
-        printf("gtc: %s 已生成（LIR → isel/regalloc → %s，退出码应为 42）\n", out, output_kind(target));
-    } else {
-        if (gt_demo_cinterop(target, cobj, out, err, sizeof(err)) != 0) {
-            gt_diag(GT_DIAG_ERROR, "demo: 生成失败\n%s", err[0] ? err : "(no diagnostics)");
-            return 1;
-        }
-        printf("gtc: %s 已生成（C 互操作 → %s，退出码应为 42）\n", out, output_kind(target));
-    }
-    return 0;
-}
-
 static int gt_run(int argc, char **argv) {
     const char *cmd;
     if (argc < 2) {
@@ -357,11 +368,11 @@ static int gt_run(int argc, char **argv) {
     if (strcmp(cmd, "targets") == 0) return cmd_targets();
     if (strcmp(cmd, "doctor") == 0) return cmd_doctor();
     if (strcmp(cmd, "cc") == 0) return cmd_cc(argc - 2, argv + 2);
+    if (strcmp(cmd, "asm") == 0) return cmd_asm(argc - 2, argv + 2);
     if (strcmp(cmd, "build") == 0) return cmd_build(argc - 2, argv + 2);
     if (strcmp(cmd, "check") == 0) return cmd_check(argc - 2, argv + 2);
     if (strcmp(cmd, "inspect") == 0) return cmd_inspect(argc - 2, argv + 2);
     if (strcmp(cmd, "link") == 0) return cmd_link(argc - 2, argv + 2);
-    if (strcmp(cmd, "demo") == 0) return cmd_demo(argc - 2, argv + 2);
 
     gt_diag(GT_DIAG_ERROR, "未知命令: %s", cmd);
     gt_platform_print_help(stderr);

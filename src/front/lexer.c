@@ -45,6 +45,7 @@ const char *gt_tok_name(GtTok k) {
     case GT_TK_INT: return "整数";
     case GT_TK_FLOAT: return "浮点";
     case GT_TK_DECIMAL: return "十进制";
+    case GT_TK_ASMRAW: return "内联汇编";
     case GT_TK_STRING: return "字符串";
     case GT_TK_RAWSTRING: return "原始字符串";
     case GT_TK_FN: return "fn";
@@ -365,6 +366,64 @@ static void lex_number(Lx *lx) {
     }    push_tok(lx, GT_TK_INT, line, col, NULL, v);
 }
 
+/* asm { ... }：整块捕获为原始文本 token（内容交给内嵌 NASM 子集汇编器） */
+static int asm_block_ahead(Lx *lx) {
+    size_t p = lx->pos;
+    if (p + 3 > lx->len) return 0;
+    if (!(lx->src[p] == 'a' && lx->src[p + 1] == 's' && lx->src[p + 2] == 'm')) return 0;
+    p += 3;
+    while (p < lx->len && (lx->src[p] == ' ' || lx->src[p] == '\t' || lx->src[p] == '\r' || lx->src[p] == '\n')) p++;
+    return p < lx->len && lx->src[p] == '{';
+}
+
+static void lex_asm_block(Lx *lx) {
+    uint32_t line = lx->line, col = lx->col;
+    size_t start;
+    int depth = 1;
+    char *raw;
+    size_t n;
+    lx->pos += 3;
+    lx->col += 3;
+    while (lx->pos < lx->len && lx->src[lx->pos] != '{') {
+        if (lx->src[lx->pos] == '\n') {
+            lx->line++;
+            lx->col = 1;
+        } else {
+            lx->col++;
+        }
+        lx->pos++;
+    }
+    if (lx->pos < lx->len) {
+        lx->pos++;
+        lx->col++;
+    }
+    start = lx->pos;
+    while (lx->pos < lx->len && depth > 0) {
+        char c = lx->src[lx->pos];
+        if (c == '{') depth++;
+        else if (c == '}') {
+            depth--;
+            if (depth == 0) break;
+        }
+        if (c == '\n') {
+            lx->line++;
+            lx->col = 1;
+        } else {
+            lx->col++;
+        }
+        lx->pos++;
+    }
+    n = lx->pos - start;
+    raw = (char *)gt_xmalloc(n + 1);
+    memcpy(raw, lx->src + start, n);
+    raw[n] = '\0';
+    if (lx->pos < lx->len) {
+        lx->pos++;
+        lx->col++;
+    }
+    push_tok(lx, GT_TK_ASMRAW, line, col, raw, 0);
+}
+
 static void lex_ident(Lx *lx) {
     uint32_t line = lx->line, col = lx->col;
     size_t start = lx->pos;
@@ -472,6 +531,10 @@ bool gt_lex_all(const char *name, const char *src, GtTokens *out, int *errors) {
                 lx_error(&lx, tl, tc, "原始字符串未闭合");
             }
             push_tok(&lx, GT_TK_RAWSTRING, tl, tc, raw, 0);
+            continue;
+        }
+        if (c == 'a' && asm_block_ahead(&lx)) {
+            lex_asm_block(&lx);
             continue;
         }
         if (is_ident_start(c)) {

@@ -3,6 +3,26 @@
 
 #include "gt_common.h"
 
+/* 物理寄存器编号（GtAbi 用来描述参数寄存器与调用者保存寄存器） */
+typedef enum GtReg {
+    GT_RAX = 0,
+    GT_RCX,
+    GT_RDX,
+    GT_RBX,
+    GT_RSP,
+    GT_RBP,
+    GT_RSI,
+    GT_RDI,
+    GT_R8,
+    GT_R9,
+    GT_R10,
+    GT_R11,
+    GT_R12,
+    GT_R13,
+    GT_R14,
+    GT_R15
+} GtReg;
+
 typedef enum GtAbiKind {
     GT_ABI_WIN64 = 0,
     GT_ABI_SYSV64 = 1,

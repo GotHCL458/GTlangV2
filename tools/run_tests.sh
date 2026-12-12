@@ -327,6 +327,38 @@ if [[ "$misc_out" != "$misc_expect" ]]; then
 fi
 rm -f "./build/misc_demo${EXE}"
 
+echo "[test] embedded nasm (gtc asm：32/64 位机器码)"
+grep -q "内嵌发行版" <<<"$doctor_out" || { echo "[test] FAIL: 未报告内嵌 NASM 发行版" >&2; exit 1; }
+printf 'mov rax, 42\n' > build/asm_probe.asm
+"./build/gtc${EXE}" asm build/asm_probe.asm -o build/asm_probe.bin --bits=64
+test -s build/asm_probe.bin || { echo "[test] FAIL: 64 位 asm 产物为空" >&2; exit 1; }
+printf 'mov eax, 42\n' > build/asm_probe32.asm
+"./build/gtc${EXE}" asm build/asm_probe32.asm -o build/asm_probe32.bin --bits=32
+test -s build/asm_probe32.bin || { echo "[test] FAIL: 32 位 asm 产物为空" >&2; exit 1; }
+rm -f build/asm_probe.asm build/asm_probe.bin build/asm_probe32.asm build/asm_probe32.bin
+
+echo "[test] frontend asm (内联汇编：立即数/循环/乘法)"
+"./build/gtc${EXE}" build tests/gt/asm.gt -o "./build/asm_demo${EXE}"
+asm_out="$("./build/asm_demo${EXE}")"
+asm_expect="$(printf '42\n55\n42')"
+if [[ "$asm_out" != "$asm_expect" ]]; then
+  echo "[test] FAIL: asm 输出不匹配" >&2
+  printf '%s\n' "$asm_out" >&2
+  exit 1
+fi
+rm -f "./build/asm_demo${EXE}"
+
+echo "[test] frontend asm32 (32 位内联汇编)"
+if [[ -n "$EXE" ]]; then ASM32_TARGET="i686-win32"; else ASM32_TARGET="i686-linux"; fi
+"./build/gtc${EXE}" build tests/gt/asm32.gt --target="$ASM32_TARGET" -o "./build/asm32_demo${EXE}"
+asm32_out="$("./build/asm32_demo${EXE}")"
+if [[ "$asm32_out" != "$asm_expect" ]]; then
+  echo "[test] FAIL: asm32 输出不匹配（$ASM32_TARGET）" >&2
+  printf '%s\n' "$asm32_out" >&2
+  exit 1
+fi
+rm -f "./build/asm32_demo${EXE}"
+
 echo "[test] embedded tcc assertion"
 if [[ -f vendor/tinycc/libtcc.a ]]; then
   grep -q "TinyCC" <<<"$doctor_out" || { echo "[test] FAIL: embedded tcc expected but not reported" >&2; exit 1; }

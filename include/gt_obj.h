@@ -81,7 +81,4 @@ int gt_elf_link32(const GtObject *o, const char *path, const char *entry, char *
 /* 自制查看器：COFF/ELF 目标文件以及 PE/ELF 可执行文件 */
 int gt_inspect_file(const char *path, FILE *out, char *err, size_t errcap);
 
-/* B2 冒烟：用编码器生成 Windows x64 hello 程序并链接成 PE32+ */
-int gt_demo_hello_pe(const char *out_path, char *err, size_t errcap);
-
 #endif /* GT_OBJ_H */

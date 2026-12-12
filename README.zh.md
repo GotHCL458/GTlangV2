@@ -1,10 +1,11 @@
 # GTLang V2
 
 **GTLang V2 是一门静态类型、编译型、表达式导向的编程语言，原生支持中文标识符。**
-编译器自包含（C99，零第三方依赖）：自制 x86-64 / i386 编码器、寄存器分配、COFF/ELF 写出、
-PE/ELF 链接器与内嵌改版 TinyCC；不依赖 LLVM、系统 ld 或 libc。
+编译器自包含（C99，零第三方依赖）：纯 C 后端（LIR → C → 内嵌四目标 TinyCC）、COFF/ELF 写出、
+PE/ELF 链接器、**内嵌 NASM 发行版**（双端多架构汇编：Windows/Linux 宿主 × 32/64 位目标）；
+不依赖 LLVM、系统 ld、libc 或外部汇编器。
 
-> 🚧 **开发中。** 目前已完成自研后端（x64/32 位、PE/ELF 双端）与 GTLang 语法子集前端。
+> 🚧 **开发中。** 目前已完成纯 C 后端（四目标、PE/ELF 双端）与 GTLang 语法子集前端。
 
 中文 | [English](README.md)
 
@@ -14,7 +15,8 @@ PE/ELF 链接器与内嵌改版 TinyCC；不依赖 LLVM、系统 ld 或 libc。
 
 | 项目 | 状态 |
 | --- | --- |
-| 后端（isel/regalloc/编码器/链接器） | ✅ x86_64-win64 / x86_64-linux / i686-win32 / i686-linux |
+| 后端（LIR → C → 内嵌 TCC → 自带链接器） | ✅ x86_64-win64 / x86_64-linux / i686-win32 / i686-linux |
+| 汇编（内嵌 NASM 发行版 + 内联 `asm {}`） | ✅ 双端宿主 × 32/64 位目标，`gtc asm` 与运行时桩共用 |
 | 前端（词法/语法/类型检查/LIR） | 🚧 语法子集（见下），其余构造给出 E00x 诊断 |
 | 查看器与多目标链接 | ✅ `gtc inspect` / `gtc link` |
 | 内嵌 TinyCC | ✅ `gtc cc`（Windows/Linux） |
@@ -28,7 +30,7 @@ gtc build <src.gt> -o <out> [--target=<id>]   编译并链接为 PE32+/PE32 或�
 gtc check <src.gt>                            词法/语法/类型/LIR 校验
 gtc inspect <obj|exe>                         查看段/符号/重定位/导入/程序头
 gtc link <a.o> ... -o <out> [--entry=<sym>]   多目标文件链接
-gtc demo <hello|isel|cinterop>                后端/互操作冒烟
+gtc asm <file.asm> -o <out.bin> [--bits=32|64]  用内嵌 NASM 发行版汇编为平铺机器码
 gtc cc [-c] <file.c> [-o <out>]               内嵌 TCC 编译 C
 gtc targets | doctor | help | --version       环境与目标信息
 ```

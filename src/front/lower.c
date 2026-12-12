@@ -3,7 +3,6 @@
 #include "gt_ast.h"
 #include "gt_diag.h"
 #include "gt_ir.h"
-#include "gt_x64.h"
 
 #include <stdarg.h>
 
@@ -4477,6 +4476,17 @@ static int32_t lower_expr(Lo *lo, AstExpr *e, uint8_t *out_ty) {
         *out_ty = ATY_DEC;
         return r;
     }
+    case AX_ASM: {
+        /* 内联汇编：文本送入 LIR，由 C 后端在内嵌 NASM 中汇编为机器码并当函数调用 */
+        const char *sym = str_intern(e->u.dec, (uint32_t)strlen(e->u.dec));
+        int32_t r = new_vreg(lo);
+        GtOperand ops[2];
+        ops[0] = gt_op_vreg(r, 8);
+        ops[1] = gt_op_sym(sym, 8);
+        emit(lo, GT_OP_ASM, ops, 2);
+        *out_ty = ATY_I64;
+        return r;
+    }
     case AX_IDENT:
         if (strcmp(e->u.ident.name, "None") == 0 && !lookup_var(lo, e->u.ident.name) &&
             !find_sig(lo, "None")) {
@@ -5590,6 +5600,15 @@ static void lower_stmt(Lo *lo, AstStmt *s) {
     case AS_EXPR: {
         uint8_t t = ATY_UNKNOWN;
         lower_expr(lo, s->u.expr, &t);
+        break;
+    }
+    case AS_ASM: {
+        /* 语句形式的内联汇编：结果被丢弃 */
+        const char *sym = str_intern(s->u.asmtext, (uint32_t)strlen(s->u.asmtext));
+        GtOperand ops[2];
+        ops[0] = gt_op_vreg(new_vreg(lo), 8);
+        ops[1] = gt_op_sym(sym, 8);
+        emit(lo, GT_OP_ASM, ops, 2);
         break;
     }
     default:

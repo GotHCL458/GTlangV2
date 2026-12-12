@@ -11,7 +11,7 @@
 #define GT_UNUSED(x) ((void)(x))
 #define GT_ARRAY_LEN(a) ((size_t)(sizeof(a) / sizeof((a)[0])))
 
-/* 动态字节缓冲：编码器/目标文件写出共用 */
+/* 动态字节缓冲：编码/目标文件写出共用 */
 typedef struct GtBuf {
     uint8_t *data;
     size_t len;

@@ -1,0 +1,31 @@
+// 内联汇编（32 位目标）：同一套 asm 语法，寄存器用 32 位名（eax/ecx）。
+// 由内嵌 NASM 以 `bits 32` 汇编，产出 i686-win32 / i686-linux 机器码。
+fn main() -> i64 {
+    let v = asm {
+        mov eax, 40
+        add eax, 2
+    }
+    put(v)
+
+    let s = asm {
+        xor eax, eax
+        mov ecx, 1
+    loop_top:
+        add eax, ecx
+        inc ecx
+        cmp ecx, 10
+        jle loop_top
+    }
+    put(s)
+
+    let m = asm {
+        mov eax, 7
+        imul eax, 6
+    }
+    put(m)
+
+    asm {
+        nop
+    }
+    return 0
+}

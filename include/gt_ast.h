@@ -104,6 +104,7 @@ typedef enum GtTok {
     GT_TK_QUESTIONQUESTION,
     GT_TK_PIPE2, /* |> 管道 */
     GT_TK_DECIMAL,
+    GT_TK_ASMRAW, /* asm { ... } 整块原始文本 */
     GT_TK_COUNT
 } GtTok;
 
@@ -179,6 +180,7 @@ typedef enum AstExprKind {
     AX_OPTCHAIN,
     AX_DYNBOX,
     AX_DECIMAL,
+    AX_ASM,
     AX_ERROR
 } AstExprKind;
 
@@ -381,7 +383,8 @@ typedef enum AstStmtKind {
     AS_MULTI,
     AS_DEFER,
     AS_TRY,
-    AS_THROW
+    AS_THROW,
+    AS_ASM
 } AstStmtKind;
 
 typedef struct AstStmt {
@@ -492,6 +495,7 @@ typedef struct AstStmt {
         } tryx;
         struct AstExpr *throwx;
         struct AstExpr *expr;
+        char *asmtext; /* AS_ASM：asm { ... } 原始文本 */
     } u;
 } AstStmt;
 

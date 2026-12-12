@@ -1,7 +1,5 @@
 #include "gt_obj.h"
 
-#include "gt_x64.h"
-
 #define SEC_ALIGN 0x1000u
 #define FILE_ALIGN 0x200u
 
