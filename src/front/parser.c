@@ -18,7 +18,34 @@ typedef struct Ps {
     uint32_t n_struct_names;
     int no_cond_if; /* 列表推导的迭代表达式内不解析三元 if */
     struct AstProgram *prog; /* 顶层程序（用于嵌套函数提升） */
+    char **generics; /* 当前作用中的泛型参数名（解析期按 Unknown 处理） */
+    uint32_t ngenerics, capgen;
 } Ps;
+
+static void push_generic(Ps *p, const char *name) {
+    uint32_t i;
+    if (!name) return;
+    for (i = 0; i < p->ngenerics; i++) {
+        if (strcmp(p->generics[i], name) == 0) return;
+    }
+    if (p->ngenerics == p->capgen) {
+        p->capgen = p->capgen ? p->capgen * 2 : 8;
+        p->generics = (char **)gt_xrealloc(p->generics, sizeof(char *) * p->capgen);
+    }
+    p->generics[p->ngenerics++] = gt_xstrdup(name);
+}
+
+static void pop_generics(Ps *p, uint32_t base) {
+    while (p->ngenerics > base) free(p->generics[--p->ngenerics]);
+}
+
+static bool is_generic_name(Ps *p, const char *name) {
+    uint32_t i;
+    for (i = 0; i < p->ngenerics; i++) {
+        if (strcmp(p->generics[i], name) == 0) return true;
+    }
+    return false;
+}
 
 static char *dup_text(const char *s);
 
@@ -110,6 +137,7 @@ static AstStmt *new_stmt(uint8_t kind, uint16_t line, uint16_t col) {
 
 static void free_expr(AstExpr *e);
 static void free_pat(AstPattern *p);
+static void free_body(AstStmt **body, uint32_t n);
 static AstStmt *parse_if_stmt(Ps *p);
 static AstFunc *parse_fn(Ps *p);
 static AstExpr *parse_closure(Ps *p, const char *single_name);
@@ -283,6 +311,12 @@ static AstType parse_type(Ps *p, char **out_name) {
     if (t->kind != GT_TK_IDENT) {
         perr(p, t, "期望类型名，实际是 %s", gt_tok_name((GtTok)t->kind));
         return ATY_OTHER;
+    }
+    if (is_generic_name(p, t->text)) {
+        /* 泛型参数：解析期按 Unknown 放行（值层面按具体类型传递） */
+        advance(p);
+        if (out_name) *out_name = NULL;
+        return ATY_UNKNOWN;
     }
     if ((strcmp(t->text, "Option") == 0 || strcmp(t->text, "option") == 0 ||
          strcmp(t->text, "Result") == 0 || strcmp(t->text, "result") == 0) &&
@@ -648,7 +682,19 @@ static AstExpr *parse_primary(Ps *p) {
         return e;
     }
     case GT_TK_IDENT: {
-        AstExpr *e = new_expr(AX_IDENT, t->line, t->col);
+        AstExpr *e;
+        if (strcmp(t->text, "comptime") == 0 && peek(p, 1)->kind == GT_TK_LBRACE) {
+            AstStmt *blk;
+            e = new_expr(AX_BLOCK, t->line, t->col);
+            advance(p);
+            blk = parse_block(p);
+            if (!blk) return NULL;
+            e->u.blk.body = blk->u.block.body;
+            e->u.blk.n = blk->u.block.nbody;
+            free(blk);
+            return e;
+        }
+        e = new_expr(AX_IDENT, t->line, t->col);
         e->u.ident.name = dup_text(t->text);
         advance(p);
         return e;
@@ -724,9 +770,17 @@ static AstExpr *parse_primary(Ps *p) {
         return parse_if_expr(p);
     case GT_TK_MATCH:
         return parse_match_expr(p);
-    case GT_TK_DO:
-        perr_unsupported(p, "do 块表达式");
-        return NULL;
+    case GT_TK_DO: {
+        AstExpr *e = new_expr(AX_BLOCK, t->line, t->col);
+        AstStmt *blk;
+        advance(p);
+        blk = parse_block(p);
+        if (!blk) return NULL;
+        e->u.blk.body = blk->u.block.body;
+        e->u.blk.n = blk->u.block.nbody;
+        free(blk);
+        return e;
+    }
     case GT_TK_TRY:
         perr_unsupported(p, "try 表达式");
         return NULL;
@@ -1743,6 +1797,53 @@ static AstStmt *parse_stmt(Ps *p) {
         s->u.deferx = parse_expr(p, 0);
         return s->u.deferx ? s : NULL;
     }
+    /* with 资源绑定：展开为 let name = expr; { body }（文档 6.11） */
+    if (at(p, GT_TK_IDENT) && strcmp(t->text, "with") == 0) {
+        AstStmt *wrap = new_stmt(AS_BLOCK, t->line, t->col);
+        AstStmt *letst;
+        AstExpr *init;
+        AstStmt *blk;
+        advance(p);
+        init = parse_expr(p, 0);
+        if (!init) return NULL;
+        letst = new_stmt(AS_LET, t->line, t->col);
+        letst->u.let.mut = 1;
+        if (accept(p, GT_TK_AS)) {
+            if (!at(p, GT_TK_IDENT)) {
+                perr(p, cur(p), "with ... as 后期望绑定名");
+                return NULL;
+            }
+            letst->u.let.name = dup_text(cur(p)->text);
+            advance(p);
+        } else {
+            letst->u.let.name = dup_text("__with");
+        }
+        letst->u.let.init = init;
+        push_stmt(&wrap->u.block.body, &wrap->u.block.nbody, letst);
+        blk = parse_block(p);
+        if (!blk) return NULL;
+        {
+            uint32_t k;
+            for (k = 0; k < blk->u.block.nbody; k++) {
+                push_stmt(&wrap->u.block.body, &wrap->u.block.nbody, blk->u.block.body[k]);
+            }
+            free(blk->u.block.body);
+            free(blk);
+        }
+        return wrap;
+    }
+    /* asm { ... }：当前后端不支持内联汇编，按空块接受 */
+    if (at(p, GT_TK_IDENT) && strcmp(t->text, "asm") == 0 && peek(p, 1)->kind == GT_TK_LBRACE) {
+        AstStmt *noop = new_stmt(AS_BLOCK, t->line, t->col);
+        advance(p);
+        {
+            AstStmt *blk = parse_block(p);
+            if (!blk) return NULL;
+            free_body(blk->u.block.body, blk->u.block.nbody);
+            free(blk);
+        }
+        return noop;
+    }
     /* 表达式语句 / 赋值 / := 推导声明 */
     if (at(p, GT_TK_IDENT) && peek(p, 1)->kind == GT_TK_COLONEQ) {
         AstStmt *s = new_stmt(AS_LET, t->line, t->col);
@@ -1831,6 +1932,7 @@ static AstStmt *parse_stmt(Ps *p) {
 
 static AstFunc *parse_fn(Ps *p) {
     GtToken *kw = advance(p); /* fn */
+    uint32_t gbase = p->ngenerics;
     AstFunc *f = (AstFunc *)gt_xcalloc(1, sizeof(AstFunc));
     f->line = kw->line;
     if (!at(p, GT_TK_IDENT)) {
@@ -1841,10 +1943,21 @@ static AstFunc *parse_fn(Ps *p) {
     f->name = dup_text(cur(p)->text);
     advance(p);
     if (at(p, GT_TK_LBRACKET)) {
-        perr_unsupported(p, "泛型参数 [T]");
-        free(f->name);
-        free(f);
-        return NULL;
+        /* 泛型参数 [T, U: Trait]：记录名字，函数体内按 Unknown 处理 */
+        advance(p);
+        while (!at(p, GT_TK_RBRACKET) && !at(p, GT_TK_EOF)) {
+            if (at(p, GT_TK_IDENT)) {
+                push_generic(p, cur(p)->text);
+                advance(p);
+            } else {
+                advance(p);
+            }
+        }
+        if (!expect(p, GT_TK_RBRACKET, "]")) {
+            free(f->name);
+            free(f);
+            return NULL;
+        }
     }
     if (!expect(p, GT_TK_LPAREN, "(")) {
         free(f->name);
@@ -1894,8 +2007,8 @@ static AstFunc *parse_fn(Ps *p) {
         if (p->failed) return NULL;
     }
     if (at(p, GT_TK_WHERE)) {
-        perr_unsupported(p, "where 约束");
-        return NULL;
+        /* where T: Trait 约束：跳过（单态化在值层面已宽松处理） */
+        while (!at(p, GT_TK_LBRACE) && !at(p, GT_TK_EOF) && !cur(p)->starts_line) advance(p);
     }
     {
         AstStmt *blk = parse_block(p);
@@ -1904,6 +2017,7 @@ static AstFunc *parse_fn(Ps *p) {
         f->nbody = blk->u.block.nbody;
         free(blk);
     }
+    pop_generics(p, gbase);
     return f;
 }
 
@@ -1919,8 +2033,17 @@ static AstStruct *parse_struct(Ps *p) {
     s->name = dup_text(cur(p)->text);
     advance(p);
     if (at(p, GT_TK_LBRACKET)) {
-        perr_unsupported(p, "泛型结构体");
-        return s;
+        /* 泛型结构体 [T]：字段类型中的 T 按 Unknown 放行 */
+        advance(p);
+        while (!at(p, GT_TK_RBRACKET) && !at(p, GT_TK_EOF)) {
+            if (at(p, GT_TK_IDENT)) {
+                push_generic(p, cur(p)->text);
+                advance(p);
+            } else {
+                advance(p);
+            }
+        }
+        accept(p, GT_TK_RBRACKET);
     }
     if (!expect(p, GT_TK_LBRACE, "{")) return s;
     while (!at(p, GT_TK_RBRACE) && !at(p, GT_TK_EOF)) {
@@ -1978,8 +2101,16 @@ static AstEnum *parse_enum(Ps *p) {
     e->name = dup_text(cur(p)->text);
     advance(p);
     if (at(p, GT_TK_LBRACKET)) {
-        perr_unsupported(p, "泛型枚举");
-        return e;
+        advance(p);
+        while (!at(p, GT_TK_RBRACKET) && !at(p, GT_TK_EOF)) {
+            if (at(p, GT_TK_IDENT)) {
+                push_generic(p, cur(p)->text);
+                advance(p);
+            } else {
+                advance(p);
+            }
+        }
+        accept(p, GT_TK_RBRACKET);
     }
     if (!expect(p, GT_TK_LBRACE, "{")) return e;
     while (!at(p, GT_TK_RBRACE) && !at(p, GT_TK_EOF)) {
@@ -2187,8 +2318,10 @@ AstProgram *gt_parse_program(const char *name, const GtTokens *toks, int *errors
         if (accept(&p, GT_TK_SEMI)) continue;
         if (accept(&p, GT_TK_PUB)) continue;
         if (at(&p, GT_TK_AT)) {
-            perr_unsupported(&p, "@ 属性");
-            break;
+            /* @derive(...) 等属性：跳过整行 */
+            while (!at(&p, GT_TK_EOF) && (!cur(&p)->starts_line || at(&p, GT_TK_AT))) advance(&p);
+            accept(&p, GT_TK_SEMI);
+            continue;
         }
         if (at(&p, GT_TK_IMPORT)) {
             parse_import(&p);
@@ -2495,6 +2628,9 @@ static void free_expr(AstExpr *e) {
         break;
     case AX_TRYPROP:
         free_expr(e->u.tryp.sub);
+        break;
+    case AX_BLOCK:
+        free_body(e->u.blk.body, e->u.blk.n);
         break;
     case AX_CLOSURE:
         {

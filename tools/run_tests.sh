@@ -196,6 +196,17 @@ if [[ "$closures_out" != "$closures_expect" ]]; then
 fi
 rm -f "./build/closures_demo${EXE}"
 
+echo "[test] frontend modern (generics/attributes/do/comptime/with/math/asm)"
+"./build/gtc${EXE}" build tests/gt/modern.gt -o "./build/modern_demo${EXE}"
+modern_out="$("./build/modern_demo${EXE}")"
+modern_expect="$(printf '42\n9\n7\n盒 { v: 7 }\n4\n256\n2\n3\n3\n0\n1\n1\n0\n3\n6\n5')"
+if [[ "$modern_out" != "$modern_expect" ]]; then
+  echo "[test] FAIL: modern 输出不匹配" >&2
+  printf '%s\n' "$modern_out" >&2
+  exit 1
+fi
+rm -f "./build/modern_demo${EXE}"
+
 echo "[test] embedded tcc assertion"
 if [[ -f vendor/tinycc/libtcc.a ]]; then
   grep -q "TinyCC" <<<"$doctor_out" || { echo "[test] FAIL: embedded tcc expected but not reported" >&2; exit 1; }

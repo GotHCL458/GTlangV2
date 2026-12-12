@@ -173,6 +173,7 @@ typedef enum AstExprKind {
     AX_RANGE,
     AX_TRYPROP,
     AX_CLOSURE,
+    AX_BLOCK,
     AX_ERROR
 } AstExprKind;
 
@@ -337,6 +338,10 @@ typedef struct AstExpr {
             struct AstExpr *sub;
         } tryp;
         struct AstFunc *clos;
+        struct {
+            struct AstStmt **body;
+            uint32_t n;
+        } blk;
     } u;
 } AstExpr;
 

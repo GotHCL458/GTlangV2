@@ -1,0 +1,40 @@
+// 泛型、属性、do/comptime 表达式、with、数学内置、asm 占位
+@derive(Debug)
+struct 盒[T] {
+    v: T
+}
+
+fn 恒等[T](x: T) -> T {
+    x
+}
+
+fn 最大[T](a: T, b: T) -> T where T: Ord {
+    if a > b { a } else { b }
+}
+
+fn main() {
+    put(恒等(42))
+    put(最大(3, 9))
+    b := 盒 { v: 7 }
+    put(b.v)
+    put(b)
+    put(sqrt(16.0))
+    put(pow(2.0, 8.0))
+    put(floor(2.9))
+    put(ceil(2.1))
+    put(round(2.5))
+    put(sin(0.0))
+    put(cos(0.0))
+    put(exp(0.0))
+    put(log(1.0))
+    d := do { 1 + 2 }
+    put(d)
+    k := comptime { 2 * 3 }
+    put(k)
+    with 恒等(5) as x {
+        put(x)
+    }
+    asm {
+        nop
+    }
+}

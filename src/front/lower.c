@@ -2538,6 +2538,53 @@ static int32_t lower_call(Lo *lo, AstExpr *e, uint8_t *ty) {
             *ty = (uint8_t)(ATY_ENUM_BASE + ei);
             return base;
         }
+        if (strcmp(nm, "sqrt") == 0 || strcmp(nm, "floor") == 0 || strcmp(nm, "ceil") == 0 ||
+            strcmp(nm, "round") == 0 || strcmp(nm, "trunc") == 0 || strcmp(nm, "sin") == 0 ||
+            strcmp(nm, "cos") == 0 || strcmp(nm, "tan") == 0 || strcmp(nm, "exp") == 0 ||
+            strcmp(nm, "log") == 0 || strcmp(nm, "fabs") == 0) {
+            const char *sym;
+            uint8_t t = ATY_UNKNOWN;
+            int32_t v;
+            if (nargs != 1) return conv_error(lo, e, ty, "数学函数需要 1 个实参");
+            v = lower_expr(lo, e->u.call.args[0], &t);
+            {
+                int ok = 0;
+                g_used_floats = 1;
+                v = coerce_num(lo, v, t, ATY_F64, &ok);
+            }
+            if (strcmp(nm, "sqrt") == 0) sym = "__gt_sqrt";
+            else if (strcmp(nm, "floor") == 0) sym = "__gt_floor";
+            else if (strcmp(nm, "ceil") == 0) sym = "__gt_ceil";
+            else if (strcmp(nm, "round") == 0) sym = "__gt_round";
+            else if (strcmp(nm, "trunc") == 0) sym = "__gt_trunc";
+            else if (strcmp(nm, "sin") == 0) sym = "__gt_sin";
+            else if (strcmp(nm, "cos") == 0) sym = "__gt_cos";
+            else if (strcmp(nm, "tan") == 0) sym = "__gt_tan";
+            else if (strcmp(nm, "exp") == 0) sym = "__gt_exp";
+            else if (strcmp(nm, "log") == 0) sym = "__gt_log";
+            else sym = "__gt_f64_abs";
+            *ty = ATY_F64;
+            return call_rt1(lo, sym, v);
+        }
+        if (strcmp(nm, "pow") == 0) {
+            uint8_t t1 = ATY_UNKNOWN, t2 = ATY_UNKNOWN;
+            int32_t a, b;
+            int ok1 = 0, ok2 = 0;
+            if (nargs != 2) return conv_error(lo, e, ty, "pow 需要 2 个实参");
+            a = lower_expr(lo, e->u.call.args[0], &t1);
+            b = lower_expr(lo, e->u.call.args[1], &t2);
+            g_used_floats = 1;
+            a = coerce_num(lo, a, t1, ATY_F64, &ok1);
+            b = coerce_num(lo, b, t2, ATY_F64, &ok2);
+            *ty = ATY_F64;
+            return call_rt2(lo, "__gt_pow", a, b);
+        }
+        if (strcmp(nm, "pi") == 0) {
+            if (nargs != 0) return conv_error(lo, e, ty, "pi() 不需要实参");
+            g_used_floats = 1;
+            *ty = ATY_F64;
+            return call_rt0(lo, "__gt_pi");
+        }
         if (strcmp(nm, "abs") == 0) {
             uint8_t t = ATY_UNKNOWN;
             int32_t v;
@@ -3553,6 +3600,18 @@ static int32_t lower_expr(Lo *lo, AstExpr *e, uint8_t *out_ty) {
         return lower_tryprop(lo, e, out_ty);
     case AX_CLOSURE:
         return lower_closure(lo, e, out_ty);
+    case AX_BLOCK: {
+        push_scope(lo);
+        {
+            int32_t v = lower_block_value(lo, e->u.blk.body, e->u.blk.n, out_ty);
+            pop_scope(lo);
+            if (v < 0) {
+                v = new_vreg(lo);
+                emit_move_imm(lo, v, 0);
+            }
+            return v;
+        }
+    }
     case AX_LISTLIT:
         return lower_list_lit(lo, e, out_ty);
     case AX_COMPREH:
