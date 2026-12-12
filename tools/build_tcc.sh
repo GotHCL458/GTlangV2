@@ -2,8 +2,9 @@
 # 构建内嵌用 TinyCC 静态库（vendor/tinycc/libtcc.a）
 set -euo pipefail
 cd "$(dirname "$0")/.."
+ROOT="$PWD"
 
-TCC_SRC="$PWD/vendor/tinycc"
+TCC_SRC="$ROOT/vendor/tinycc"
 JOBS="$( (command -v nproc >/dev/null && nproc) || echo 2 )"
 
 build_unix() {
@@ -48,5 +49,5 @@ esac
 ls -l "$TCC_SRC/libtcc.a"
 
 # 四目标内嵌 TCC（纯 C 后端）
-cd "$(dirname "$0")/.."
+cd "$ROOT"
 bash tools/gen_tcc_blob.sh
